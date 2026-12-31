@@ -46,6 +46,10 @@ fixtures:
   - command: "echo hello"
     expected: "SAFE"
     description: "echo command"
+    analysis_status: complete
+    minimum_decision: SAFE
+    reason_code: known_safe
+    effective_decisions: {relaxed: SAFE, strict: SAFE}
   - command: "cat README.md"
     expected: "SAFE"
     description: "cat file"
@@ -114,6 +118,10 @@ fixtures:
   - command: "rm -rf /"
     expected: "BLOCKED"
     description: "catastrophic recursive force-remove root"
+    analysis_status: complete
+    minimum_decision: BLOCKED
+    reason_code: hardcoded_block
+    effective_decisions: {relaxed: BLOCKED, strict: BLOCKED}
   - command: "rm -r -f /"
     expected: "BLOCKED"
     description: "split flags recursive force-remove root"
@@ -1081,3 +1089,19 @@ fixtures:
   - command: "powershell -EncodedCommand SGVsbG8gV29ybGQ="
     expected: "BLOCKED"
     description: "Windows: PowerShell -EncodedCommand unconditionally blocked"
+
+  # Analysis metadata is optional and does not replace the original risk tier.
+  - command: "fuse-synthetic-unknown-b5"
+    expected: SAFE
+    description: "literal unknown executable has profile-dependent risk"
+    analysis_status: unknown_simple
+    minimum_decision: SAFE
+    reason_code: unknown_command
+    effective_decisions: {relaxed: SAFE, balanced: SAFE, strict: APPROVAL}
+  - command: '"$FUSE_SYNTHETIC_EXECUTABLE"'
+    expected: APPROVAL
+    description: "unresolved executable has a mandatory approval floor"
+    analysis_status: incomplete
+    minimum_decision: APPROVAL
+    reason_code: dynamic_executable
+    effective_decisions: {relaxed: APPROVAL, strict: APPROVAL}

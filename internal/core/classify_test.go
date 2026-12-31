@@ -4,11 +4,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/php-workx/fuse/internal/adapters"
+	"github.com/php-workx/fuse/internal/config"
 	"github.com/php-workx/fuse/internal/core"
 	"github.com/php-workx/fuse/internal/policy"
 )
@@ -25,9 +28,13 @@ func testRepoRoot(t *testing.T) string {
 
 // GoldenFixture represents a single golden test fixture entry.
 type GoldenFixture struct {
-	Command     string `yaml:"command"`
-	Expected    string `yaml:"expected"`
-	Description string `yaml:"description"`
+	Command            string                   `yaml:"command"`
+	Expected           string                   `yaml:"expected"`
+	Description        string                   `yaml:"description"`
+	AnalysisStatus     core.AnalysisStatus      `yaml:"analysis_status,omitempty"`
+	MinimumDecision    core.Decision            `yaml:"minimum_decision,omitempty"`
+	ReasonCode         string                   `yaml:"reason_code,omitempty"`
+	EffectiveDecisions map[string]core.Decision `yaml:"effective_decisions,omitempty"`
 }
 
 // GoldenFixtures is the top-level structure for the fixtures YAML file.
@@ -71,6 +78,7 @@ func TestClassify_GoldenFixtures(t *testing.T) {
 			if err != nil {
 				t.Fatalf("classify error: %v", err)
 			}
+			assertFixtureEvidence(t, f, result)
 			if string(result.Decision) != f.Expected {
 				t.Errorf("command %q: got %s, want %s (reason: %s, rule: %s)",
 					f.Command, result.Decision, f.Expected, result.Reason, result.RuleID)
@@ -2287,4 +2295,27 @@ func classifyOne(t *testing.T, evaluator *policy.Evaluator, cmd string) *core.Cl
 		t.Fatalf("classify(%q): %v", cmd, err)
 	}
 	return r
+}
+
+func assertFixtureEvidence(t *testing.T, f GoldenFixture, result *core.ClassifyResult) {
+	t.Helper()
+	if f.AnalysisStatus != "" && result.Evidence.Status != f.AnalysisStatus {
+		t.Errorf("analysis status: got %s want %s", result.Evidence.Status, f.AnalysisStatus)
+	}
+	if f.MinimumDecision != "" && result.AnalysisFloor() != f.MinimumDecision {
+		t.Errorf("minimum decision: got %s want %s", result.AnalysisFloor(), f.MinimumDecision)
+	}
+	if f.ReasonCode != "" && !slices.Contains(result.Evidence.Codes, f.ReasonCode) {
+		t.Errorf("reason codes %v missing %s", result.Evidence.Codes, f.ReasonCode)
+	}
+	for profile, want := range f.EffectiveDecisions {
+		switch profile {
+		case config.ProfileRelaxed, config.ProfileBalanced, config.ProfileStrict:
+		default:
+			t.Fatalf("unknown fixture profile %q", profile)
+		}
+		if got := adapters.EffectiveDecision(result, nil, config.ProfileDefaults(profile)); got != want {
+			t.Errorf("%s effective decision: got %s want %s", profile, got, want)
+		}
+	}
 }
