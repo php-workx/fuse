@@ -3,6 +3,9 @@ package approve
 import (
 	"context"
 	"testing"
+	"time"
+
+	"github.com/php-workx/fuse/internal/db"
 
 	"github.com/php-workx/fuse/internal/core"
 )
@@ -61,7 +64,9 @@ func TestScopedApprovalRejectsBroadStoredRecord(t *testing.T) {
 	m := setupTestManager(t)
 	key := core.ScopedApprovalKey("old", "fixture", "workspace", "hook", "session")
 	const id = "existing-record"
-	if err := m.db.CreateApproval(id, key, string(core.DecisionApproval), "forever", "session", SignApproval(m.secret, id, key), nil); err != nil {
+	record := db.Approval{ID: id, DecisionKey: key, Decision: string(core.DecisionApproval), Scope: "forever", SessionID: "session", SignatureVersion: approvalSignatureVersion, CreatedAt: time.Now().UTC().Format(db.TimestampMillisFormat)}
+	record.HMAC = signRecord(m.secret, record)
+	if err := m.db.CreateApprovalRecord(record, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := m.ConsumeApproval(key, "session"); got != "" || err == nil {

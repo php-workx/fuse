@@ -312,6 +312,7 @@ func executeCodexShellCommand(ctx context.Context, command, cwd, sessionID strin
 		return "", "", 0, err
 	}
 
+	authorization := shellAuthorization(snapshot, req, result)
 	// LLM judge: get a second opinion on the classification.
 	var verdict *judge.Verdict
 	result, verdict = judge.MaybeJudge(ctx, cfg, result, buildJudgeContext(command, cwd, "Bash", result))
@@ -359,6 +360,7 @@ func executeCodexShellCommand(ctx context.Context, command, cwd, sessionID strin
 		verdict:           verdict,
 		dryRun:            dryRun,
 		logWithVerdict:    logWithVerdict,
+		authorization:     authorization,
 	})
 	if !proceed {
 		return "", "", 0, err
@@ -369,7 +371,7 @@ func executeCodexShellCommand(ctx context.Context, command, cwd, sessionID strin
 	}
 
 	if !dryRun {
-		if verifyErr := reverifyDecisionKeyContext(ctx, req, evaluator, result.DecisionKey); verifyErr != nil {
+		if verifyErr := revalidateShell(ctx, mode, req, authorization); verifyErr != nil {
 			return "", "", 0, verifyErr
 		}
 	}
@@ -396,6 +398,7 @@ type codexDecisionContext struct {
 	verdict           *judge.Verdict
 	dryRun            bool
 	logWithVerdict    func(string)
+	authorization     authorizationContext
 }
 
 // handleCodexDecision handles the decision switch for codex shell commands.
@@ -417,7 +420,7 @@ func handleCodexDecision(dc codexDecisionContext) (bool, error) {
 		// Execute directly.
 	case core.DecisionApproval:
 		if !dryRun {
-			decision, err := handleCodexApproval(dc.ctx, result, dc.command, dc.sessionID, database)
+			decision, err := handleCodexApproval(dc.ctx, result, dc.command, dc.sessionID, database, dc.authorization)
 			if err != nil {
 				return false, err
 			}
@@ -441,11 +444,12 @@ func handleCodexApproval(
 	result *core.ClassifyResult,
 	command, sessionID string,
 	database *db.DB,
+	authorization authorizationContext,
 ) (core.Decision, error) {
 	if database == nil {
 		return "", fmt.Errorf("database unavailable for approval")
 	}
-	secret, secretErr := db.EnsureSecret(config.SecretPath())
+	secret, secretErr := database.EnsureApprovalSecret(config.SecretPath())
 	if secretErr != nil {
 		return "", secretErr
 	}
@@ -453,14 +457,7 @@ func handleCodexApproval(
 	if mgrErr != nil {
 		return "", mgrErr
 	}
-	return mgr.RequestApproval(ctx, approve.ApprovalRequest{
-		DecisionKey:    result.ApprovalDecisionKey(),
-		Command:        command,
-		Reason:         result.Reason,
-		SessionID:      sessionID,
-		Source:         sourceCodexShell,
-		NonInteractive: false,
-	})
+	return mgr.RequestApproval(ctx, authorization.request(command, result.Reason, sessionID, sourceCodexShell))
 }
 
 // codexShellWriter serializes MCP response writes to stdout.

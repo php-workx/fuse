@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/php-workx/fuse/internal/config"
 	"github.com/php-workx/fuse/internal/core"
+	"github.com/php-workx/fuse/internal/runtimepolicy"
 )
 
 var nativeClaudeFileTools = map[string]struct{}{
@@ -26,7 +28,8 @@ func isNativeClaudeFileTool(toolName string) bool {
 }
 
 // handleNativeFileTool checks native agent file operations directly rather than as shell commands.
-func handleNativeFileTool(req HookRequest, stderr io.Writer, cfg *config.Config, dryRun bool) int {
+func handleNativeFileTool(ctx context.Context, req HookRequest, stderr io.Writer, snapshot runtimepolicy.Snapshot, dryRun bool) int {
+	cfg := snapshot.Config
 	if len(req.ToolInput) == 0 {
 		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Missing tool_input. Do not retry this exact command. Ask the user for guidance.")
 		return 2
@@ -47,9 +50,18 @@ func handleNativeFileTool(req HookRequest, stderr io.Writer, cfg *config.Config,
 		return 0
 	}
 	result := classifyNativeFilePaths(req.ToolName, paths, req.Cwd)
+	authorization := nativeAuthorization(snapshot, req, paths, result)
+	verify := func() error {
+		fresh, err := revalidateSnapshot(ctx, config.ModeEnabled)
+		if err != nil {
+			return err
+		}
+		r := classifyNativeFilePaths(req.ToolName, paths, req.Cwd)
+		return verifyAuthorization(authorization, nativeAuthorization(fresh, req, paths, r), r)
+	}
 	switch result.Decision {
 	case core.DecisionSafe:
-		return 0
+		return allowHookAfterVerification(stderr, verify)
 	case core.DecisionBlocked:
 		fmt.Fprintf(stderr, "fuse:POLICY_BLOCK STOP. %s Do not retry this exact command. Ask the user for guidance.\n", boundForAgent(result.Reason))
 		logHookEventWithVerdict(
@@ -64,7 +76,12 @@ func handleNativeFileTool(req HookRequest, stderr io.Writer, cfg *config.Config,
 		)
 		return 2
 	case core.DecisionApproval:
-		return handleApproval(req, result, nil, stderr, cfg, dryRun)
+		return handleApproval(ctx, stderr, hookApprovalInput{
+			req: req, result: result,
+			cfg: cfg, dryRun: dryRun,
+			authorization: authorization,
+			raw:           formatNativeFileCommand(req.ToolName, paths), verify: verify,
+		})
 	default:
 		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Unknown classification result. Do not retry this exact command. Ask the user for guidance.")
 		return 2
@@ -72,9 +89,25 @@ func handleNativeFileTool(req HookRequest, stderr io.Writer, cfg *config.Config,
 }
 
 func extractNativeFilePaths(toolName string, raw json.RawMessage) ([]string, error) {
-	var payload map[string]interface{}
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	payload, err := decodeJSONObject(raw)
+	if err != nil {
 		return nil, err
+	}
+	if !exactJSONFields(payload, "file_path", "path") {
+		return nil, fmt.Errorf("ambiguous native file target key")
+	}
+
+	for _, field := range []string{"file_path", "path"} {
+		if value, exists := payload[field]; exists {
+			if _, ok := value.(string); !ok {
+				return nil, fmt.Errorf("invalid native file target type")
+			}
+		}
+	}
+	if primary, ok := payload["file_path"].(string); ok {
+		if alias, exists := payload["path"].(string); exists && primary != alias {
+			return nil, fmt.Errorf("conflicting native file target aliases")
+		}
 	}
 
 	path := nativeTargetFilePath(toolName, payload)

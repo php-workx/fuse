@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -234,17 +236,13 @@ func TestApprovalsView_ApproveCmdLogsProfileAndStructuralDecision(t *testing.T) 
 	}
 
 	d := openTestDB(t)
-	req := db.PendingRequest{
-		ID:          "req-1",
-		DecisionKey: "key-1",
-		Command:     "terraform destroy",
-		Reason:      "dangerous operation",
-		Source:      "hook",
-		SessionID:   "sess-1",
-		CreatedAt:   time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+	mgr, err := approve.NewManager(d, []byte("01234567890123456789012345678901"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := d.InsertPendingRequest(req); err != nil {
-		t.Fatalf("InsertPendingRequest: %v", err)
+	req, err := mgr.QueueApprovalRequest(context.Background(), approve.ApprovalRequest{DecisionKey: "key-1", Command: "terraform destroy", Reason: "dangerous operation", Source: "hook", SessionID: "sess-1"})
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	m := NewApprovalsModel(d, []byte("01234567890123456789012345678901"))
@@ -588,8 +586,12 @@ func TestApprovalsView_ScopedRequestOnlyOffersOnce(t *testing.T) {
 	defer database.Close()
 	secret := []byte("01234567890123456789012345678901")
 	key := core.ScopedApprovalKey("old", "fixture", "workspace", "hook", "session")
-	req := db.PendingRequest{ID: "fixture", DecisionKey: key, Command: "fixture", Source: "hook", SessionID: "session"}
-	if err := database.InsertPendingRequest(req); err != nil {
+	mgr, err := approve.NewManager(database, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := mgr.QueueApprovalRequest(context.Background(), approve.ApprovalRequest{DecisionKey: key, Command: "fixture", Source: "hook", SessionID: "session"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	m := NewApprovalsModel(database, secret)
@@ -603,12 +605,8 @@ func TestApprovalsView_ScopedRequestOnlyOffersOnce(t *testing.T) {
 	if !ok || result.err != nil {
 		t.Fatalf("approval command failed: %+v", result)
 	}
-	mgr, err := approve.NewManager(database, secret)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, want := range []core.Decision{core.DecisionApproval, ""} {
-		if got, err := mgr.ConsumeApproval(key, "session"); got != want || err != nil {
+		if got, err := mgr.ConsumePendingApproval(context.Background(), key, "session", req.ID); got != want || err != nil {
 			t.Fatalf("consume %q %v want %q", got, err, want)
 		}
 	}
@@ -623,8 +621,12 @@ func TestScopedPendingRequestCannotCreateTwoGrants(t *testing.T) {
 	defer database.Close()
 	secret := []byte("01234567890123456789012345678901")
 	key := core.ScopedApprovalKey("old", "fixture", "workspace", "hook", "session")
-	req := db.PendingRequest{ID: "fixture", DecisionKey: key, Command: "fixture", Source: "hook", SessionID: "session"}
-	if err := database.InsertPendingRequest(req); err != nil {
+	mgr, err := approve.NewManager(database, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := mgr.QueueApprovalRequest(context.Background(), approve.ApprovalRequest{DecisionKey: key, Command: "fixture", Source: "hook", SessionID: "session"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	m := NewApprovalsModel(database, secret)
@@ -650,13 +652,64 @@ func TestScopedPendingRequestCannotCreateTwoGrants(t *testing.T) {
 	if !ok || two.err == nil {
 		t.Fatalf("second stale approval accepted: %+v", two)
 	}
-	mgr, err := approve.NewManager(database, secret)
+	for _, want := range []core.Decision{core.DecisionApproval, ""} {
+		if got, err := mgr.ConsumePendingApproval(context.Background(), key, "session", req.ID); got != want || err != nil {
+			t.Fatalf("consume %q %v want %q", got, err, want)
+		}
+	}
+}
+
+func TestApprovalsView_ActualPendingContextAndDenial(t *testing.T) {
+	database := openTestDB(t)
+	key := []byte("01234567890123456789012345678901")
+	mgr, err := approve.NewManager(database, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []core.Decision{core.DecisionApproval, ""} {
-		if got, err := mgr.ConsumeApproval(key, "session"); got != want || err != nil {
-			t.Fatalf("consume %q %v want %q", got, err, want)
-		}
+	req, err := mgr.QueueApprovalRequest(context.Background(), approve.ApprovalRequest{DecisionKey: "key", Command: "echo harmless", ActionKind: "shell", Cwd: "/fixture/project"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewApprovalsModel(database, key)
+	m.SetPending([]db.PendingRequest{req})
+	m.focus = focusPending
+	m.width = 120
+	if view := m.View(); !strings.Contains(view, "shell") || !strings.Contains(view, "/fixture/project") {
+		t.Fatal("actual target context missing")
+	}
+	m, cmd := m.Update(makeKeyMsg('a'))
+	if cmd != nil || !m.scopeSelect {
+		t.Fatal("scope selection unavailable")
+	}
+	m, cmd = m.Update(makeKeyMsg('s'))
+	if cmd != nil || !strings.Contains(m.statusMsg, "Session scope unavailable") {
+		t.Fatal("unknown session offered reusable session approval")
+	}
+	m.scopeSelect = false
+	m, cmd = m.Update(makeKeyMsg('d'))
+	if cmd == nil {
+		t.Fatal("deny unavailable")
+	}
+	result, ok := cmd().(denyResultMsg)
+	if !ok || result.err != nil {
+		t.Fatalf("signed denial failed: %+v", result)
+	}
+	if got, err := mgr.ConsumePendingApproval(context.Background(), req.DecisionKey, req.SessionID, req.ID); got != core.DecisionBlocked || err != nil {
+		t.Fatalf("signed denial not delivered: %s %v", got, err)
+	}
+	if status, _ := approvalStatus(&db.Approval{SignatureVersion: 1}, time.Now()); status != "STALE" {
+		t.Fatalf("legacy status %s", status)
+	}
+}
+
+func TestApprovalsView_PurgeRequiresValidManager(t *testing.T) {
+	database := openTestDB(t)
+	valid := NewApprovalsModel(database, []byte("01234567890123456789012345678901"))
+	if got := valid.purgeCmd()().(purgeResultMsg); got.err != nil || got.deleted != 0 {
+		t.Fatalf("valid empty purge: %+v", got)
+	}
+	invalid := NewApprovalsModel(database, []byte("bad"))
+	if got := invalid.purgeCmd()().(purgeResultMsg); got.err == nil {
+		t.Fatal("invalid signing key permitted purge")
 	}
 }

@@ -556,7 +556,7 @@ func TestCleanupExpired(t *testing.T) {
 
 	// Cleanup should remove only the expired one; the recently consumed
 	// approval is retained for 1 hour.
-	deleted, err := d.CleanupExpired()
+	deleted, err := d.CleanupExpired(verifyStorageFixture)
 	if err != nil {
 		t.Fatalf("CleanupExpired: %v", err)
 	}
@@ -596,7 +596,7 @@ func TestCleanupExpired_RetainsRecentlyConsumed(t *testing.T) {
 		t.Fatalf("backdate consumed_at: %v", err)
 	}
 
-	deleted, err := d.CleanupExpired()
+	deleted, err := d.CleanupExpired(verifyStorageFixture)
 	if err != nil {
 		t.Fatalf("CleanupExpired: %v", err)
 	}
@@ -635,7 +635,7 @@ func TestCleanupExpired_DeletesOldConsumed(t *testing.T) {
 		t.Fatalf("backdate consumed_at: %v", err)
 	}
 
-	deleted, err := d.CleanupExpired()
+	deleted, err := d.CleanupExpired(verifyStorageFixture)
 	if err != nil {
 		t.Fatalf("CleanupExpired: %v", err)
 	}

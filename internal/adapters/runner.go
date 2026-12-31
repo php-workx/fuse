@@ -106,6 +106,7 @@ type runContext struct {
 	evaluator          core.PolicyEvaluator
 	req                core.ShellRequest
 	dryRun             bool
+	authorization      authorizationContext
 }
 
 // logWithVerdict logs an event with judge verdict fields.
@@ -149,7 +150,7 @@ func (rc *runContext) handleApprovalCommand() (int, error) {
 		return 1, fmt.Errorf("database unavailable for approval")
 	}
 
-	secret, secretErr := db.EnsureSecret(config.SecretPath())
+	secret, secretErr := rc.database.EnsureApprovalSecret(config.SecretPath())
 	if secretErr != nil {
 		return 1, fmt.Errorf("load HMAC secret: %w", secretErr)
 	}
@@ -159,12 +160,7 @@ func (rc *runContext) handleApprovalCommand() (int, error) {
 		return 1, fmt.Errorf("create approval manager: %w", mgrErr)
 	}
 
-	decision, promptErr := mgr.RequestApproval(context.Background(), approve.ApprovalRequest{
-		DecisionKey: rc.result.ApprovalDecisionKey(),
-		Command:     rc.command,
-		Reason:      rc.result.Reason,
-		Source:      "run",
-	})
+	decision, promptErr := mgr.RequestApproval(context.Background(), rc.authorization.request(rc.command, rc.result.Reason, "", "run"))
 	if promptErr != nil {
 		return 1, fmt.Errorf("approval: %w", promptErr)
 	}
@@ -214,6 +210,8 @@ func ExecuteCommand(command, cwd string, timeout time.Duration) (exitCode int, e
 		return 1, fmt.Errorf("classify command: %w", err)
 	}
 
+	authorization := shellAuthorization(snapshot, req, result)
+
 	// LLM judge: get a second opinion on the classification.
 	promptCtx := buildJudgeContext(command, cwd, "Bash", result)
 	var verdict *judge.Verdict
@@ -243,6 +241,7 @@ func ExecuteCommand(command, cwd string, timeout time.Duration) (exitCode int, e
 		evaluator:          evaluator,
 		req:                req,
 		dryRun:             mode == config.ModeDryRun,
+		authorization:      authorization,
 	}
 
 	// Handle classification result.
@@ -251,7 +250,7 @@ func ExecuteCommand(command, cwd string, timeout time.Duration) (exitCode int, e
 	}
 
 	if !rc.dryRun {
-		if verifyErr := reverifyDecisionKey(req, evaluator, result.DecisionKey); verifyErr != nil {
+		if verifyErr := revalidateShell(context.Background(), mode, req, authorization); verifyErr != nil {
 			return 1, verifyErr
 		}
 	}
@@ -282,21 +281,6 @@ func (rc *runContext) handleDecision() (int, error) {
 		// SAFE, CAUTION, or unknown — execute directly.
 		return 0, nil
 	}
-}
-
-func reverifyDecisionKey(req core.ShellRequest, evaluator core.PolicyEvaluator, expected string) error {
-	return reverifyDecisionKeyContext(context.Background(), req, evaluator, expected)
-}
-
-func reverifyDecisionKeyContext(ctx context.Context, req core.ShellRequest, evaluator core.PolicyEvaluator, expected string) error {
-	result, err := core.ClassifyContext(ctx, req, evaluator)
-	if err != nil {
-		return fmt.Errorf("reverify classification: %w", err)
-	}
-	if result.DecisionKey != expected {
-		return fmt.Errorf("command changed after approval or inspection; reclassification required")
-	}
-	return nil
 }
 
 func executeCapturedShellCommand(ctx context.Context, command, cwd string, timeout time.Duration) (commandExecution, error) {
@@ -337,7 +321,7 @@ func cleanupExecutionState(database *db.DB, cfg *config.Config) {
 	if database == nil {
 		return
 	}
-	_, _ = database.CleanupExpired()
+	_, _ = database.CleanupConsumed()
 	_, _ = database.PruneEvents(eventLogLimit(cfg))
 	_ = database.WalCheckpoint()
 }

@@ -1,9 +1,13 @@
 package tui
 
 import (
+	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/php-workx/fuse/internal/approve"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -287,5 +291,60 @@ func TestModel_StaleTickDoesNotFetch(t *testing.T) {
 	// Events should remain empty since we never fetched for events.
 	if len(m.events.events) != 0 {
 		t.Errorf("stale tick should not fetch events data, got %d events", len(m.events.events))
+	}
+}
+
+func TestModel_ApprovalsFetchVerifiedPendingAndClearsTamperedDisplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	database, err := db.OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	key := []byte("01234567890123456789012345678901")
+	approval, err := approve.NewManager(database, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := approval.QueueApprovalRequest(context.Background(), approve.ApprovalRequest{DecisionKey: "key", Command: "echo harmless", ActionKind: "shell", Cwd: t.TempDir(), SessionID: "session"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := NewModel(database, "enabled", key)
+	model.activeView = viewApprovals
+	msg := model.fetchData()().(dataMsg)
+	if msg.err != nil || len(msg.pending) != 1 || msg.pending[0].ID != req.ID {
+		t.Fatalf("verified pending unavailable: %+v", msg)
+	}
+	updated, _ := model.handleData(msg)
+	model = updated.(Model)
+	if len(model.approvals.pending) != 1 {
+		t.Fatal("verified prompt not displayed")
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec("UPDATE pending_requests SET command='changed'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := approval.CreateApproval("history", "BLOCKED", "forever", "session"); err != nil {
+		t.Fatal(err)
+	}
+	msg = model.fetchData()().(dataMsg)
+	if msg.err != nil || len(msg.approvals) != 1 {
+		t.Fatalf("pending error obscured approval history: %+v", msg)
+	}
+	if msg.pendingErr == nil {
+		t.Fatal("tampered pending accepted by monitor")
+	}
+	updated, _ = model.handleData(msg)
+	model = updated.(Model)
+	if len(model.approvals.pending) != 0 || model.lastErr == nil {
+		t.Fatal("tampered pending still actionable")
+	}
+	if len(model.approvals.approvals) != 1 || model.approvals.approvals[0].DecisionKey != "history" {
+		t.Fatal("valid history was not refreshed")
 	}
 }

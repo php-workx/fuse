@@ -17,6 +17,7 @@ import (
 	"github.com/php-workx/fuse/internal/core"
 	"github.com/php-workx/fuse/internal/judge"
 	"github.com/php-workx/fuse/internal/policy"
+	"github.com/php-workx/fuse/internal/runtimepolicy"
 )
 
 type fallbackProviderCase struct {
@@ -141,28 +142,8 @@ func TestJudgeFallbackDeniedBeforeExecution(t *testing.T) {
 			const command = "touch fallback-sentinel"
 			cwd := t.TempDir()
 			writeTestPolicy(t, config.PolicyPath(), "version: \"1\"\nrules:\n  - pattern: '^touch fallback-sentinel$'\n    action: caution\n    reason: test approval fallback\n")
-			policyConfig, err := policy.LoadPolicy(config.PolicyPath())
-			if err != nil {
-				t.Fatal(err)
-			}
-			classified, err := core.Classify(core.ShellRequest{RawCommand: command, Cwd: cwd}, policy.NewEvaluator(policyConfig))
-			if err != nil || classified.Decision != core.DecisionCaution {
-				t.Fatalf("fixture must classify CAUTION: %+v, %v", classified, err)
-			}
-			database, secret, err := openDBAndSecret()
-			if err != nil {
-				t.Fatal(err)
-			}
-			manager, err := approve.NewManager(database, secret)
-			if err != nil {
-				_ = database.Close()
-				t.Fatal(err)
-			}
-			err = manager.CreateApproval(classified.DecisionKey, string(core.DecisionBlocked), "once", "")
-			_ = database.Close()
-			if err != nil {
-				t.Fatal(err)
-			}
+			createFallbackDenial(t, adapter, command, cwd)
+			var err error
 			var exit int
 			switch adapter {
 			case "hook":
@@ -195,6 +176,50 @@ func TestJudgeFallbackDeniedBeforeExecution(t *testing.T) {
 				t.Fatalf("judge calls = %d, want 1", count)
 			}
 		})
+	}
+}
+
+func createFallbackDenial(t *testing.T, adapter, command, cwd string) {
+	t.Helper()
+	cwd, err := resolveExecutionCwd(cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policyConfig, err := policy.LoadPolicy(config.PolicyPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	classified, err := core.Classify(core.ShellRequest{RawCommand: command, Cwd: cwd}, policy.NewEvaluator(policyConfig))
+	if err != nil || classified.Decision != core.DecisionCaution {
+		t.Fatalf("fixture must classify CAUTION: %+v, %v", classified, err)
+	}
+	database, secret, err := openDBAndSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := approve.NewManager(database, secret)
+	if err != nil {
+		_ = database.Close()
+		t.Fatal(err)
+	}
+	snap, err := runtimepolicy.Load(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, session := adapter, "fallback"
+	if adapter == "runner" {
+		source = "run"
+		session = ""
+	}
+	req := core.ShellRequest{RawCommand: command, Cwd: cwd, Source: source, SessionID: session, URLPolicy: snap.URLs}
+	original, err := core.Classify(req, snap.Evaluator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = manager.CreateApproval(shellAuthorization(snap, req, original).key, string(core.DecisionBlocked), "once", session)
+	_ = database.Close()
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

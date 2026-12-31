@@ -661,7 +661,18 @@ func checkSQLiteDB() checkResult {
 			detail: fmt.Sprintf("error opening database: %v", err),
 		}
 	}
-	_ = database.Close()
+	defer func() { _ = database.Close() }()
+	stale, err := database.LegacyApprovalCount()
+	if err != nil {
+		return checkResult{name: checkNameSQLiteDatabase, status: "FAIL", detail: "could not inspect approval schema"}
+	}
+	if stale > 0 {
+		return checkResult{
+			name: checkNameSQLiteDatabase, status: "WARN",
+			detail:  fmt.Sprintf("%d legacy approvals are stale after security migration", stale),
+			fixHint: "Re-request approval; legacy grants cannot be automatically re-signed",
+		}
+	}
 
 	return checkResult{
 		name:   checkNameSQLiteDatabase,

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -140,17 +141,17 @@ func TestDeleteApproval(t *testing.T) {
 	}
 }
 
-func TestCreateApprovalForPendingRollsBackOnInsertFailure(t *testing.T) {
+func TestCreatePendingRecordRollsBackOnInsertFailure(t *testing.T) {
 	d := openTestDB(t)
-	req := PendingRequest{ID: "pending-fixture", DecisionKey: "fixture-key", SessionID: "session", Source: "hook", Command: "fixture"}
+	req := PendingRequest{ID: "pending-fixture", DecisionKey: "fixture-key", SessionID: "session", Source: "hook", Command: "fixture", CreatedAt: time.Now().UTC().Format(TimestampMillisFormat), ExpiresAt: time.Now().Add(time.Hour).UTC().Format(TimestampMillisFormat), AuthorizationVersion: 2, HMAC: "pending-fixture"}
 	if err := d.InsertPendingRequest(req); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.CreateApproval("conflict", "other-key", "APPROVAL", "once", "session", "hmac", nil); err != nil {
 		t.Fatal(err)
 	}
-	grant := Approval{ID: "conflict", DecisionKey: req.DecisionKey, Decision: "APPROVAL", Scope: "once", SessionID: req.SessionID, HMAC: "hmac"}
-	if err := d.CreateApprovalForPending(req.ID, grant); err == nil {
+	grant := Approval{ID: "conflict", DecisionKey: req.DecisionKey, Decision: "APPROVAL", Scope: "once", SessionID: req.SessionID, HMAC: "hmac", SignatureVersion: 2, PendingID: req.ID, CreatedAt: req.CreatedAt, ExpiresAt: &req.ExpiresAt}
+	if err := d.CreateApprovalRecord(grant, &req, verifyStorageFixture); err == nil {
 		t.Fatal("duplicate record insert unexpectedly succeeded")
 	}
 	pending, err := d.ListPendingRequests()
@@ -158,15 +159,15 @@ func TestCreateApprovalForPendingRollsBackOnInsertFailure(t *testing.T) {
 		t.Fatalf("pending claim not rolled back: %+v %v", pending, err)
 	}
 	grant.ID = "new-grant"
-	if err := d.CreateApprovalForPending(req.ID, grant); err != nil {
+	if err := d.CreateApprovalRecord(grant, &req, verifyStorageFixture); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.CreateApprovalForPending(req.ID, Approval{ID: "later-grant", DecisionKey: req.DecisionKey, Decision: "APPROVAL", Scope: "once", SessionID: req.SessionID, HMAC: "hmac"}); err == nil {
+	if err := d.CreateApprovalRecord(Approval{ID: "later-grant", DecisionKey: req.DecisionKey, Decision: "APPROVAL", Scope: "once", SessionID: req.SessionID, HMAC: "hmac", SignatureVersion: 2, PendingID: req.ID, CreatedAt: req.CreatedAt, ExpiresAt: &req.ExpiresAt}, &req, verifyStorageFixture); err == nil {
 		t.Fatal("stale pending request accepted")
 	}
 }
 
-func TestCreateApprovalForPendingConcurrentClaim(t *testing.T) {
+func TestCreatePendingRecordConcurrentClaim(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "approval.db")
 	first, err := OpenDB(path)
 	if err != nil {
@@ -178,7 +179,7 @@ func TestCreateApprovalForPendingConcurrentClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer second.Close()
-	req := PendingRequest{ID: "pending-fixture", DecisionKey: "fixture-key", SessionID: "session", Source: "hook", Command: "fixture"}
+	req := PendingRequest{ID: "pending-fixture", DecisionKey: "fixture-key", SessionID: "session", Source: "hook", Command: "fixture", CreatedAt: time.Now().UTC().Format(TimestampMillisFormat), ExpiresAt: time.Now().Add(time.Hour).UTC().Format(TimestampMillisFormat), AuthorizationVersion: 2, HMAC: "pending-fixture"}
 	if err := first.InsertPendingRequest(req); err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +188,7 @@ func TestCreateApprovalForPendingConcurrentClaim(t *testing.T) {
 	for i, d := range []*DB{first, second} {
 		go func() {
 			<-start
-			results <- d.CreateApprovalForPending(req.ID, Approval{ID: fmt.Sprintf("grant-%d", i), DecisionKey: req.DecisionKey, Decision: "APPROVAL", Scope: "once", SessionID: req.SessionID, HMAC: "hmac"})
+			results <- d.CreateApprovalRecord(Approval{ID: fmt.Sprintf("grant-%d", i), DecisionKey: req.DecisionKey, Decision: "APPROVAL", Scope: "once", SessionID: req.SessionID, HMAC: "hmac", SignatureVersion: 2, PendingID: req.ID, CreatedAt: req.CreatedAt, ExpiresAt: &req.ExpiresAt}, &req, verifyStorageFixture)
 		}()
 	}
 	close(start)
@@ -200,10 +201,10 @@ func TestCreateApprovalForPendingConcurrentClaim(t *testing.T) {
 	if successes != 1 {
 		t.Fatalf("successful claims = %d, want 1", successes)
 	}
-	if grant, err := first.ConsumeApproval(req.DecisionKey, req.SessionID); err != nil || grant == nil {
+	if grant, err := first.ConsumeVerifiedApproval(context.Background(), req.DecisionKey, req.SessionID, req.ID, verifyStorageFixture, nil); err != nil || grant == nil {
 		t.Fatalf("missing single grant: %+v %v", grant, err)
 	}
-	if grant, err := second.ConsumeApproval(req.DecisionKey, req.SessionID); err != nil || grant != nil {
+	if grant, err := second.ConsumeVerifiedApproval(context.Background(), req.DecisionKey, req.SessionID, req.ID, verifyStorageFixture, nil); err != nil || grant != nil {
 		t.Fatalf("second grant persisted: %+v %v", grant, err)
 	}
 }

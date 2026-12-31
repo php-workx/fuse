@@ -143,7 +143,7 @@ func ScopedApprovalKey(decisionKey, raw, cwd, source, sessionID string) string {
 }
 
 func IsScopedApprovalKey(key string) bool {
-	return strings.HasPrefix(key, scopedApprovalPrefix)
+	return strings.HasPrefix(key, scopedApprovalPrefix) || strings.HasPrefix(key, "unverified:v2:")
 }
 
 func fileInspectionEvidence(inspection *FileInspection) AnalysisEvidence {

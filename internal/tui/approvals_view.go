@@ -298,6 +298,10 @@ func (m ApprovalsModel) handleScopeSelect(k tea.Key) (ApprovalsModel, tea.Cmd) {
 	case 'c', 'C':
 		scope = "command"
 	case 's', 'S':
+		if m.pendingIdx >= len(m.pending) || strings.TrimSpace(m.pending[m.pendingIdx].SessionID) == "" {
+			m.statusMsg = "Session scope unavailable: unknown session"
+			return m, nil
+		}
 		scope = "session"
 	case 'f', 'F':
 		scope = "forever"
@@ -416,6 +420,9 @@ func (m ApprovalsModel) renderPendingSection() string {
 		}
 		b.WriteString(prefix + sanitize(shorten(req.Command, max(m.width-4, 0))) + "\n")
 		fmt.Fprintf(&b, "    Source: %s  Session: %s\n", sanitize(req.Source), sanitize(shorten(req.SessionID, 12)))
+		if req.ActionKind != "" {
+			fmt.Fprintf(&b, "    Action: %s  Context: %s\n", sanitize(req.ActionKind), sanitize(req.Cwd))
+		}
 		if req.Reason != "" {
 			b.WriteString("    Reason: " + sanitize(req.Reason) + "\n")
 		}
@@ -599,7 +606,7 @@ func (m ApprovalsModel) approveCmd(scope string) tea.Cmd {
 		if err != nil {
 			return approveResultMsg{pendingID: req.ID, err: err}
 		}
-		err = createPendingGrant(mgr, database, req, "APPROVAL", scope)
+		err = mgr.CreatePendingApproval(req, "APPROVAL", scope)
 		if err == nil {
 			_ = database.LogEvent(&db.EventRecord{
 				Command:            req.Command,
@@ -629,7 +636,7 @@ func (m ApprovalsModel) denyCmd() tea.Cmd {
 			return denyResultMsg{pendingID: req.ID, err: err}
 		}
 		// Deny with "once" scope — blocks THIS request, not future ones.
-		err = createPendingGrant(mgr, database, req, "BLOCKED", "once")
+		err = mgr.CreatePendingApproval(req, "BLOCKED", "once")
 		if err == nil {
 			_ = database.LogEvent(&db.EventRecord{
 				Command:            req.Command,
@@ -644,20 +651,6 @@ func (m ApprovalsModel) denyCmd() tea.Cmd {
 		}
 		return denyResultMsg{pendingID: req.ID, err: err}
 	}
-}
-
-func createPendingGrant(mgr *approve.Manager, database *db.DB, req db.PendingRequest, decision, scope string) error {
-	if core.IsScopedApprovalKey(req.DecisionKey) {
-		if scope != "once" {
-			return fmt.Errorf("unverified approval must use once scope")
-		}
-		return mgr.CreateScopedPendingApproval(req, decision)
-	}
-	if err := mgr.CreateApproval(req.DecisionKey, decision, scope, req.SessionID); err != nil {
-		return err
-	}
-	_ = database.DeletePendingRequest(req.ID)
-	return nil
 }
 
 func currentProfile() string {
@@ -681,7 +674,11 @@ func (m ApprovalsModel) deleteCmd(id string) tea.Cmd {
 func (m ApprovalsModel) purgeCmd() tea.Cmd {
 	database := m.database
 	return func() tea.Msg {
-		deleted, err := database.CleanupExpired()
+		mgr, err := approve.NewManager(database, m.secret)
+		if err != nil {
+			return purgeResultMsg{err: err}
+		}
+		deleted, err := mgr.CleanupExpired()
 		return purgeResultMsg{deleted: deleted, err: err}
 	}
 }
@@ -690,6 +687,9 @@ func (m ApprovalsModel) purgeCmd() tea.Cmd {
 func approvalStatus(a *db.Approval, now time.Time) (string, lipgloss.Style) {
 	if a.ConsumedAt != nil {
 		return "CONSUMED", styleDim
+	}
+	if a.SignatureVersion == 1 {
+		return "STALE", styleBlocked
 	}
 	if a.ExpiresAt != nil {
 		exp, err := time.Parse(timestampFormat, *a.ExpiresAt)

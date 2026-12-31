@@ -107,7 +107,7 @@ func TestUnverifiedHookApprovalIsExactAndSingleUse(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			key := result.ApprovalDecisionKey()
+			key := shellAuthorization(snap, req, result).key
 			if !core.IsScopedApprovalKey(key) {
 				t.Fatalf("not scoped: %+v", result)
 			}
@@ -156,13 +156,13 @@ func TestUnverifiedExecutionAdaptersEnforceScopedApproval(t *testing.T) {
 			session, snap, mgr := setupScopedExecutionFixture(t, source)
 			cwd := scopedFixtureCwd(t)
 			const command = `"$FUSE_FIXTURE_TOOL" '%s' fixture > approval-sentinel`
-			result := classifyScopedFixture(t, snap, command, cwd, source, session)
+			result, key := classifyScopedFixture(t, snap, command, cwd, source, session)
 			grantScopedFixture(t, mgr, result.DecisionKey, core.DecisionApproval, "forever", session)
-			grantScopedFixture(t, mgr, result.ApprovalDecisionKey(), core.DecisionBlocked, "once", session)
+			grantScopedFixture(t, mgr, key, core.DecisionBlocked, "once", session)
 			runScopedFixture(t, source, command, cwd, session, false)
 			sentinel := filepath.Join(cwd, "approval-sentinel")
 			checkScopedSentinel(t, sentinel, false)
-			grantScopedFixture(t, mgr, result.ApprovalDecisionKey(), core.DecisionApproval, "once", session)
+			grantScopedFixture(t, mgr, key, core.DecisionApproval, "once", session)
 			runScopedFixture(t, source, command, cwd, session, true)
 			checkScopedSentinel(t, sentinel, true)
 		})
@@ -188,7 +188,7 @@ func TestMCPProxyDoesNotForwardIncompleteArguments(t *testing.T) {
 				t.Fatal(err)
 			}
 			var downstream, agent bytes.Buffer
-			if err := proxyAgentToDownstream(bytes.NewReader([]byte(rawMCPFrame(payload))), &downstream, &agent, newInFlightRequests()); err != nil {
+			if err := proxyAgentToDownstream(context.Background(), bytes.NewReader([]byte(rawMCPFrame(payload))), &downstream, &agent, newInFlightRequests()); err != nil {
 				t.Fatal(err)
 			}
 			if (downstream.Len() > 0) != tc.forward {
@@ -212,12 +212,12 @@ func TestRelativeExecutionCwdUsesActualScopedContext(t *testing.T) {
 			for _, allow := range []bool{true, false} {
 				actual := scopedFixtureCwd(t)
 				t.Chdir(actual)
-				result := classifyScopedFixture(t, snap, command, actual, source, session)
+				result, key := classifyScopedFixture(t, snap, command, actual, source, session)
 				decision := core.DecisionBlocked
 				if allow {
 					decision = core.DecisionApproval
 				}
-				grantScopedFixture(t, mgr, result.ApprovalDecisionKey(), decision, "once", session)
+				grantScopedFixture(t, mgr, key, decision, "once", session)
 				// A denial under the former relative key must not affect the actual cwd grant.
 				grantScopedFixture(t, mgr, core.ScopedApprovalKey(result.DecisionKey, command, ".", source, session), core.DecisionBlocked, "once", session)
 				runScopedFixture(t, source, command, ".", session, allow)
@@ -263,16 +263,17 @@ func scopedFixtureCwd(t *testing.T) string {
 	return cwd
 }
 
-func classifyScopedFixture(t *testing.T, snap runtimepolicy.Snapshot, command, cwd, source, session string) *core.ClassifyResult {
+func classifyScopedFixture(t *testing.T, snap runtimepolicy.Snapshot, command, cwd, source, session string) (*core.ClassifyResult, string) {
 	t.Helper()
-	result, err := core.Classify(core.ShellRequest{RawCommand: command, Cwd: cwd, Source: source, SessionID: session, URLPolicy: snap.URLs}, snap.Evaluator)
+	req := core.ShellRequest{RawCommand: command, Cwd: cwd, Source: source, SessionID: session, URLPolicy: snap.URLs}
+	result, err := core.Classify(req, snap.Evaluator)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.Decision != core.DecisionApproval || !core.IsScopedApprovalKey(result.ApprovalDecisionKey()) {
 		t.Fatalf("fixture not incomplete: %+v", result)
 	}
-	return result
+	return result, shellAuthorization(snap, req, result).key
 }
 
 func grantScopedFixture(t *testing.T, mgr *approve.Manager, key string, decision core.Decision, scope, session string) {

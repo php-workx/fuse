@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -79,15 +80,8 @@ type InputDigest struct {
 	Digest string
 }
 
-// ComputeDecisionKey produces a SHA-256 hash used for approval record lookup.
-// Uses length-prefixed fields: displayNormalized + fileHash.
-//
-// Source is intentionally NOT part of the key so an approval granted from one
-// adapter (tui/hook/run/codex-shell/mcp-proxy/claude-file) is honoured by
-// every other adapter for the same command. Per-source isolation was never a
-// trust boundary — all adapters funnel through the same classification core,
-// and source remains a label on events/pending requests for observability.
-// See ticket fus-vu5r.
+// ComputeDecisionKey identifies a normalized classification for diagnostics.
+// AuthorizationKeyV2 separately binds approvals to exact operation context.
 func ComputeDecisionKey(displayNormalized, fileHash string) string {
 	h := sha256.New()
 	writeField(h, displayNormalized)
@@ -101,4 +95,26 @@ func writeField(h hash.Hash, s string) {
 	binary.BigEndian.PutUint32(length, uint32(len(s)))
 	h.Write(length)
 	h.Write([]byte(s))
+}
+
+// AuthorizationKeyV2 domain-separates exact operation context from diagnostic
+// decision keys. The caller supplies the installation key, policy and execution identity.
+func AuthorizationKeyV2(secret []byte, onceOnly bool, fields ...string) string {
+	if len(secret) != 32 {
+		return ""
+	}
+	prefix := "auth:v2:"
+	if onceOnly {
+		prefix = "unverified:v2:"
+	}
+	// Keep the keyed authentication writer distinct from the diagnostic hash
+	// writer: authorization fields can contain credentials.
+	mac := hmac.New(sha256.New, secret)
+	var length [4]byte
+	for _, field := range append([]string{"fuse:authorization:v2:hmac-sha256", prefix}, fields...) {
+		binary.BigEndian.PutUint32(length[:], uint32(len(field)))
+		mac.Write(length[:])
+		mac.Write([]byte(field))
+	}
+	return prefix + hex.EncodeToString(mac.Sum(nil))
 }

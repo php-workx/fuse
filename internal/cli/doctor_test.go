@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"os"
@@ -1359,5 +1360,28 @@ func TestEscapePattern_NoDashDoubleEscaping(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("escapePattern(%q) = %q, want %q", tc.input, got, tc.want)
 		}
+	}
+}
+
+func TestCheckSQLiteDB_WarnsAboutStaleV1Approvals(t *testing.T) {
+	fuseHome := t.TempDir()
+	t.Setenv("FUSE_HOME", fuseHome)
+	dbPath := filepath.Join(fuseHome, "state", "fuse.db")
+	d, err := db.OpenDB(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec("INSERT INTO approvals(id,decision_key,decision,scope,hmac) VALUES('legacy','old','APPROVAL','forever','legacy')"); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	got := checkSQLiteDB()
+	if got.status != "WARN" || !strings.Contains(got.detail, "1 legacy approvals") || !strings.Contains(got.fixHint, "Re-request") {
+		t.Fatalf("migration diagnostic: %+v", got)
 	}
 }

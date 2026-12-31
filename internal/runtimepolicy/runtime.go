@@ -2,8 +2,11 @@
 package runtimepolicy
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"time"
 
 	"github.com/php-workx/fuse/internal/config"
@@ -62,4 +65,29 @@ func LoadMode() (config.FuseMode, error) {
 		return mode, &IntegrityError{Code: ModeInvalid, Path: config.StateDir(), Reason: "mode state unavailable or invalid"}
 	}
 	return mode, nil
+}
+
+// Fingerprint describes effective enforcement, ignoring timestamps, LKG source
+// and observation-only settings. Bump classifierVersion on rules changes.
+func (s Snapshot) Fingerprint() string {
+	classifierVersion := "fuse-classifier-v2"
+	if info, ok := debug.ReadBuildInfo(); ok {
+		classifierVersion += ":" + info.Main.Version
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" {
+				classifierVersion += ":" + setting.Value
+			}
+		}
+	}
+	cfg := *s.Config
+	cfg.LogLevel = ""
+	cfg.MaxEventLogRows = 0
+	// Server identity is bound separately to the actual process configuration.
+	cfg.MCPProxies = nil
+	data, _ := json.Marshal(struct {
+		Version string
+		Policy  *policy.PolicyConfig
+		Config  config.Config
+	}{classifierVersion, s.Policy.Policy, cfg})
+	return fmt.Sprintf("%x", sha256.Sum256(data))
 }

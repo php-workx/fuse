@@ -345,7 +345,7 @@ func TestRunCodexShellServer_InitializeAndToolsList(t *testing.T) {
 	// Match responses by ID since concurrent processing may reorder them.
 	var initResp, listResp jsonRPCMessage
 	for _, r := range responses {
-		switch id, _ := r["id"].(float64); id {
+		switch id := testJSONNumber(r["id"]); id {
 		case 1:
 			initResp = r
 		case 2:
@@ -410,7 +410,7 @@ func TestRunCodexShellServer_InitializeAndToolsList_LineDelimited(t *testing.T) 
 	// Match responses by ID since concurrent processing may reorder them.
 	var initResp, listResp jsonRPCMessage
 	for _, r := range responses {
-		switch id, _ := r["id"].(float64); id {
+		switch id := testJSONNumber(r["id"]); id {
 		case 0:
 			initResp = r
 		case 1:
@@ -467,7 +467,7 @@ func TestRunCodexShellServer_ToolCallSafe(t *testing.T) {
 	if stdout, _ := result["stdout"].(string); stdout != "safe" {
 		t.Fatalf("stdout = %q, want %q", stdout, "safe")
 	}
-	if exitCode, _ := result["exit_code"].(float64); exitCode != 0 {
+	if exitCode := testJSONNumber(result["exit_code"]); exitCode != 0 {
 		t.Fatalf("exit_code = %v, want 0", exitCode)
 	}
 }
@@ -502,7 +502,7 @@ func TestRunCodexShellServer_ToolCallSafe_LineDelimited(t *testing.T) {
 	if stdout, _ := result["stdout"].(string); stdout != "safe" {
 		t.Fatalf("stdout = %q, want %q", stdout, "safe")
 	}
-	if exitCode, _ := result["exit_code"].(float64); exitCode != 0 {
+	if exitCode := testJSONNumber(result["exit_code"]); exitCode != 0 {
 		t.Fatalf("exit_code = %v, want 0", exitCode)
 	}
 }
@@ -534,7 +534,7 @@ func TestRunCodexShellServer_ToolCallBlocked(t *testing.T) {
 	if errObj == nil {
 		t.Fatalf("expected JSON-RPC error, got %#v", responses[0])
 	}
-	if code, _ := errObj["code"].(float64); code != -32000 {
+	if code := testJSONNumber(errObj["code"]); code != -32000 {
 		t.Fatalf("error code = %v, want -32000", code)
 	}
 	if message, _ := errObj["message"].(string); !strings.Contains(message, "fuse blocked command") {
@@ -571,7 +571,7 @@ func TestRunCodexShellServer_ToolCallApprovalWithoutTTY(t *testing.T) {
 	if errObj == nil {
 		t.Fatalf("expected JSON-RPC error, got %#v", responses[0])
 	}
-	if code, _ := errObj["code"].(float64); code != -32000 {
+	if code := testJSONNumber(errObj["code"]); code != -32000 {
 		t.Fatalf("error code = %v, want -32000", code)
 	}
 	if message, _ := errObj["message"].(string); !strings.Contains(message, "NON_INTERACTIVE_MODE") {
@@ -721,7 +721,7 @@ func TestRunCodexShellServer_ConcurrentToolCalls(t *testing.T) {
 	// All IDs must be present (order may vary).
 	seen := map[float64]bool{}
 	for _, r := range responses {
-		id, _ := r["id"].(float64)
+		id := testJSONNumber(r["id"])
 		seen[id] = true
 	}
 	for _, want := range []float64{1, 2, 3} {
@@ -785,7 +785,7 @@ func TestRunCodexShellServer_SlowRequestDoesNotBlockFast(t *testing.T) {
 	}
 
 	// The fast response (id=2) should arrive before the slow response (id=1).
-	firstID, _ := responses[0]["id"].(float64)
+	firstID := testJSONNumber(responses[0]["id"])
 	if firstID != 2 {
 		t.Errorf("expected fast response (id=2) first, got id=%v", firstID)
 	}
