@@ -254,8 +254,10 @@ func ClassifyContext(ctx context.Context, req ShellRequest, evaluator PolicyEval
 		}
 	}
 
+	relativeEvidence := rawScan.relativeRedirectEvidence(req.Cwd)
+	rawEvidence.Merge(relativeEvidence)
 	hasSensitiveOutput := slices.Contains(rawEvidence.Codes, EvidenceSensitiveRedirect)
-	if !hasSensitiveOutput && len(rawScan.findOutputs) == 0 && strings.Contains(req.RawCommand, "mktemp") &&
+	if relativeEvidence.Status != AnalysisIncomplete && !hasSensitiveOutput && len(rawScan.findOutputs) == 0 && strings.Contains(req.RawCommand, "mktemp") &&
 		strings.Contains(req.RawCommand, "rm") && IsProvableMktempCleanup(req.RawCommand) {
 		result.Decision = DecisionCaution
 		result.Reason = "provable mktemp cleanup"

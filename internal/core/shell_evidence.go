@@ -28,6 +28,8 @@ type shellEvidenceBudget struct {
 	rawSource                               bool
 	gitContexts                             []gitContext
 	findOutputs                             []findOutputContext
+	relativeRedirects                       []string
+	unprovenRelativeRedirect                bool
 	nodes, extractedBytes, referencedInputs int
 	evidence                                AnalysisEvidence
 }
@@ -78,6 +80,10 @@ func (b *shellEvidenceBudget) visitScript(ctx context.Context, command string, d
 		b.evidence.Merge(incompleteEvidence(EvidenceParseError))
 		return
 	}
+	var localRedirects map[*syntax.Redirect]struct{}
+	if b.rawSource {
+		localRedirects = directLocalRedirects(prog, depth)
+	}
 	syntax.Walk(prog, func(n syntax.Node) bool {
 		if n == nil {
 			return true
@@ -93,7 +99,8 @@ func (b *shellEvidenceBudget) visitScript(ctx context.Context, command string, d
 		case *syntax.CallExpr:
 			b.visitCall(ctx, node, depth)
 		case *syntax.Redirect:
-			b.visitRedirect(node)
+			_, local := localRedirects[node]
+			b.visitRedirect(node, local)
 		}
 		return !b.exhausted(ctx)
 	})
@@ -101,7 +108,7 @@ func (b *shellEvidenceBudget) visitScript(ctx context.Context, command string, d
 
 // Redirections have a separate role from ordinary argv data. Heredoc
 // delimiters and here-string data are not paths.
-func (b *shellEvidenceBudget) visitRedirect(r *syntax.Redirect) {
+func (b *shellEvidenceBudget) visitRedirect(r *syntax.Redirect, local bool) {
 	if _, known := redirectDescriptor(r); !known {
 		b.evidence.Merge(incompleteEvidence(EvidenceDynamicContext))
 	}
@@ -113,12 +120,73 @@ func (b *shellEvidenceBudget) visitRedirect(r *syntax.Redirect) {
 			target := wordFact(r.Word)
 			if !target.known {
 				b.evidence.Merge(incompleteEvidence(EvidenceDynamicTarget))
-			} else if b.rawSource && filepath.IsAbs(target.value) && !standardOutputDevice(target.value) && sensitiveOutputPath(filepath.Clean(target.value)) {
-				// Only lexical absolute paths here: nested/remote execution must not inherit local filesystem proof.
-				b.evidence.Merge(NewAnalysisEvidence(AnalysisComplete, EvidenceSensitiveRedirect, DecisionApproval))
+			} else if b.rawSource {
+				b.visitKnownRedirect(r, target.value, local, filepath.IsAbs(target.value))
 			}
 		}
 	}
+}
+
+// Only a directly attached redirect on a single outer simple command has a
+// proven starting directory. Nested/compound execution cannot inherit it.
+func directLocalRedirects(prog *syntax.File, depth int) map[*syntax.Redirect]struct{} {
+	if depth != 0 || len(prog.Stmts) != 1 {
+		return nil
+	}
+	stmt := prog.Stmts[0]
+	if _, ok := stmt.Cmd.(*syntax.CallExpr); !ok || len(stmt.Redirs) == 0 {
+		return nil
+	}
+	redirects := make(map[*syntax.Redirect]struct{}, len(stmt.Redirs))
+	for _, r := range stmt.Redirs {
+		redirects[r] = struct{}{}
+	}
+	return redirects
+}
+
+func (b *shellEvidenceBudget) visitKnownRedirect(r *syntax.Redirect, target string, local, absolute bool) {
+	// Bash device names are special even on hosts that classify their spelling as relative.
+	if standardOutputDevice(target) {
+		return
+	}
+	if absolute {
+		// Keep the existing lexical absolute-path floor even for nested execution.
+		if sensitiveOutputPath(filepath.Clean(target)) {
+			b.evidence.Merge(NewAnalysisEvidence(AnalysisComplete, EvidenceSensitiveRedirect, DecisionApproval))
+		}
+		return
+	}
+	if r.Op == syntax.DplOut && descriptorWord(target) {
+		return
+	}
+	if !local || target == "" {
+		b.unprovenRelativeRedirect = true
+		return
+	}
+	b.relativeRedirects = append(b.relativeRedirects, target)
+}
+
+// Bash >&n, >&n- and >&- duplicate, move or close descriptors, not paths.
+func descriptorWord(word string) bool {
+	return word == "-" || (word != "" && strings.Trim(strings.TrimSuffix(word, "-"), "0123456789") == "")
+}
+
+// Inert output already uses its own role-specific destination checks. Apply
+// this only to the generic analysis path, before any fast-path classification.
+func (b *shellEvidenceBudget) relativeRedirectEvidence(cwd string) AnalysisEvidence {
+	evidence := completedEvidence("")
+	localDirectory := len(b.relativeRedirects) > 0 && knownOutputDirectory(cwd)
+	if b.unprovenRelativeRedirect || (len(b.relativeRedirects) > 0 && !localDirectory) {
+		evidence.Merge(incompleteEvidence(EvidenceDynamicContext))
+	}
+	if localDirectory {
+		for _, target := range b.relativeRedirects {
+			if sensitiveOutputDestination(target, cwd) {
+				evidence.Merge(NewAnalysisEvidence(AnalysisComplete, EvidenceSensitiveRedirect, DecisionApproval))
+			}
+		}
+	}
+	return evidence
 }
 
 func pureProcessSubstitution(w *syntax.Word) bool {
