@@ -113,7 +113,8 @@ func packageTargetArgv(facts []shellWordFact, tokens []string) packageTargetChil
 		return result
 	}
 
-	if result.uncertain {
+	// Terminal npm info flags are runner-owned, not a missing child.
+	if result.uncertain || command == "npm" && onlyTargetInfo(facts[j:]) {
 		return result
 	}
 	if j < len(tokens) && tokens[j] == "--" {
@@ -136,6 +137,9 @@ func packageOptionBoundary(
 			break
 		}
 		t := tokens[j]
+		if allowShell && command == "npm" && !result.shellCall && onlyTargetInfo(facts[j:]) {
+			break
+		}
 		if t == "--" || !strings.HasPrefix(t, "-") || t == "-" {
 			break
 		}
@@ -149,17 +153,20 @@ func packageOptionBoundary(
 		result.foreign = result.foreign || contextArg || contextSwitch
 		result.alternateShell = result.alternateShell || command == "npm" && flag == "--script-shell"
 		j++
-		if spec.valueFlags[flag] || contextArg || ownsShellPayload {
+		switch {
+		case spec.valueFlags[flag] || contextArg || ownsShellPayload:
 			if !attached {
 				if j >= len(tokens) || !facts[j].known {
 					result.uncertain = true
-					break
+					return j
 				}
 				j++
 			}
-		} else if !packageRunnerSwitch(flag) && !contextSwitch {
+		case !packageRunnerSwitch(command, flag) && !contextSwitch:
 			result.uncertain = true
-			break
+			return j
+		case !attached && launcherOptionalValue(spec, flag, tokens[j:]) && facts[j].known:
+			j++
 		}
 	}
 	return j
@@ -177,7 +184,28 @@ func packageContextOption(command, flag string) (value, boolean bool) {
 	return false, false
 }
 
-func packageRunnerSwitch(flag string) bool {
+// npm's option parser accepts a separate literal Boolean value for Boolean
+// options, and null for its nullable yes/workspaces options. Do not lose an
+// explicit exec/child that follows that value.
+func npmBooleanOption(flag string) (known, nullable bool) {
+	switch flag {
+	case "--json", "--global", "-g", "--offline", "--prefer-offline", "--prefer-online", "--ignore-scripts":
+		return true, false
+	case "--yes", "-y", "--workspaces":
+		return true, true
+	}
+	return false, false
+}
+
+func npmBooleanValue(flag, value string) bool {
+	known, nullable := npmBooleanOption(flag)
+	return known && (value == "true" || value == "false" || nullable && value == "null")
+}
+
+func packageRunnerSwitch(command, flag string) bool {
+	if known, _ := npmBooleanOption(flag); command == "npm" && known {
+		return true
+	}
 	switch flag {
 	case "-y", "--yes", "--no", "--offline", "--prefer-offline", "--prefer-online", "--quiet", "-q", "--silent", "--no-install", "--ignore-scripts":
 		return true

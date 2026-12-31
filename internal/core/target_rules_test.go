@@ -67,6 +67,55 @@ func TestB4aDeletionHelpersAndPackageOwnership(t *testing.T) {
 	})
 }
 
+func TestB4aReviewArgumentRoundTripAndNpmOwnership(t *testing.T) {
+	const sensitive = `/home/fixture/.ssh/fixture-key`
+	runB4aEvidenceCases(t, []b4aEvidenceCase{
+		{"quoted hash literal ordinary target", `trash-put '#fixture' ./other-fixture`, core.DecisionSafe, core.AnalysisComplete, ""},
+		{"actual shell comment is not an operand", `trash-put #fixture ` + sensitive, core.DecisionSafe, core.AnalysisComplete, ""},
+		{"ordinary output after hash literal", `trash-put 'file#fixture' ./other-fixture`, core.DecisionSafe, core.AnalysisComplete, ""},
+		{"quoted hash literal before sensitive target", `trash-put '#fixture' ` + sensitive, core.DecisionApproval, core.AnalysisComplete, ""},
+		{"ordinary literal before sensitive target", `trash-put fixture ` + sensitive, core.DecisionApproval, core.AnalysisComplete, ""},
+		{"runner quoted hash before sensitive target", `npx trash-put '#fixture' ` + sensitive, core.DecisionApproval, core.AnalysisComplete, ""},
+		{"runner hash literal ordinary target", `npx trash-put '#fixture' ./other-fixture`, core.DecisionSafe, core.AnalysisComplete, ""},
+		{"hash literal before broad trash option", `trash '#fixture' --empty`, core.DecisionApproval, core.AnalysisComplete, ""},
+		{"hash literal before option terminator", `trash '#fixture' -- --empty`, core.DecisionSafe, core.AnalysisComplete, ""},
+		{"empty literal before sensitive target", `trash-put '' ` + sensitive, core.DecisionApproval, core.AnalysisComplete, ""},
+		{"global install package named exec", `npm --global install exec`, core.DecisionCaution, core.AnalysisComplete, ""},
+		{"short global install package named exec", `npm -g install exec`, core.DecisionCaution, core.AnalysisComplete, ""},
+		{"global option actual exec", `npm --global exec -- rimraf /etc`, core.DecisionBlocked, core.AnalysisComplete, core.EvidenceHardcodedBlock},
+		{"global separate boolean actual exec", `npm --global false exec -- rimraf /etc`, core.DecisionBlocked, core.AnalysisComplete, core.EvidenceHardcodedBlock},
+		{"json separate boolean actual exec", `npm --json true exec -- rimraf /etc`, core.DecisionBlocked, core.AnalysisComplete, core.EvidenceHardcodedBlock},
+		{"short global separate boolean actual exec", `npm -g false exec -- rimraf /etc`, core.DecisionBlocked, core.AnalysisComplete, core.EvidenceHardcodedBlock},
+		{"global separate boolean package operand", `npm --global false install exec`, core.DecisionCaution, core.AnalysisComplete, ""},
+		{"post-subcommand boolean actual child", `npm exec --global false -- rimraf /etc`, core.DecisionBlocked, core.AnalysisComplete, core.EvidenceHardcodedBlock},
+		{"post-subcommand Boolean sensitive target", `npm exec --global false -- trash-put ` + sensitive, core.DecisionApproval, core.AnalysisComplete, ""},
+		{"post-subcommand Boolean benign target", `npm exec --global false -- trash-put ./fixture`, core.DecisionCaution, core.AnalysisComplete, ""},
+		{"post-subcommand Boolean literal shell call", `npm exec --global false --call 'rimraf /etc'`, core.DecisionBlocked, core.AnalysisComplete, core.EvidenceHardcodedBlock},
+		{"existing runner Boolean separate value", `npm --yes false exec -- rimraf /etc`, core.DecisionBlocked, core.AnalysisComplete, core.EvidenceHardcodedBlock},
+		{"nullable runner Boolean separate value", `npm --yes null exec -- rimraf /etc`, core.DecisionBlocked, core.AnalysisComplete, core.EvidenceHardcodedBlock},
+		{"existing offline Boolean separate value", `npm --offline true exec -- rimraf /etc`, core.DecisionBlocked, core.AnalysisComplete, core.EvidenceHardcodedBlock},
+		{"workspace Boolean preserves context restriction", `npm --workspaces false exec -- rimraf /etc`, core.DecisionBlocked, core.AnalysisIncomplete, core.EvidenceHardcodedBlock},
+		{"dynamic Boolean ownership unresolved", `npm --json "$VALUE" exec rimraf ./fixture`, core.DecisionApproval, core.AnalysisIncomplete, core.EvidenceWrapperIncomplete},
+		{"unknown option ownership still incomplete", `npm --unknown value exec rimraf ./fixture`, core.DecisionApproval, core.AnalysisIncomplete, core.EvidenceWrapperIncomplete},
+		{"npm exec runner help", `npm exec --help`, core.DecisionCaution, core.AnalysisComplete, ""},
+		{"npm exec runner short help", `npm exec -h`, core.DecisionCaution, core.AnalysisComplete, ""},
+		{"runner help after known runner option", `npm exec --yes --help`, core.DecisionCaution, core.AnalysisComplete, ""},
+		{"unknown option before runner help", `npm exec --unknown --help`, core.DecisionApproval, core.AnalysisIncomplete, core.EvidenceWrapperIncomplete},
+		{"npm exec child-owned option terminator", `npm exec -- rimraf /etc --help`, core.DecisionBlocked, core.AnalysisIncomplete, core.EvidenceHardcodedBlock},
+	})
+	for _, command := range []string{`npm --json view exec`, `npm --json view typescript`} {
+		t.Run(command, func(t *testing.T) {
+			r, err := core.Classify(core.ShellRequest{RawCommand: command, Cwd: t.TempDir()}, policy.NewEvaluator(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Evidence.Status == core.AnalysisIncomplete || core.DecisionSeverity(r.Decision) >= core.DecisionSeverity(core.DecisionApproval) || slices.Contains(r.Evidence.Codes, core.EvidenceWrapperIncomplete) {
+				t.Fatalf("package operand treated as child: %+v", r)
+			}
+		})
+	}
+}
+
 func TestB4aTrashScopedAndBroad(t *testing.T) {
 	runB4aEvidenceCases(t, []b4aEvidenceCase{
 		{"specific target", `trash-put ./fixture-note.txt`, core.DecisionSafe, core.AnalysisComplete, ""},

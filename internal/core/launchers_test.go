@@ -2,7 +2,10 @@ package core
 
 import (
 	"reflect"
+	"strings"
 	"testing"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // Exercise options that do not launch anything, missing required delimiters,
@@ -62,9 +65,21 @@ func TestAppendInnerCommand_RecursionLimitAndFailurePropagation(t *testing.T) {
 }
 
 func TestJoinLauncherArgs_RoundTrip(t *testing.T) {
-	tokens := []string{"bash", "-c", "echo 'a b'; git status", "a\\b", "x\"y"}
+	tokens := []string{"bash", "-c", "echo 'a b'; git status", "a\\b", "x\"y", "#fixture", "", "file#suffix"}
 	got, unbalanced := tokenizeQuoteAware(joinLauncherArgs(tokens))
 	if unbalanced || !reflect.DeepEqual(got, tokens) {
 		t.Fatalf("reconstructed arguments = %q, unbalanced=%t; want %q", got, unbalanced, tokens)
+	}
+	prog, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(joinLauncherArgs(tokens)), "")
+	if err != nil || len(prog.Stmts) != 1 {
+		t.Fatalf("shell AST reparse failed: %v", err)
+	}
+	call, ok := prog.Stmts[0].Cmd.(*syntax.CallExpr)
+	if !ok {
+		t.Fatalf("reparse produced %T", prog.Stmts[0].Cmd)
+	}
+	facts, parsed := callWordFacts(call)
+	if anyUnknown(facts) || !reflect.DeepEqual(parsed, tokens) {
+		t.Fatalf("shell AST arguments = %q; want %q", parsed, tokens)
 	}
 }
