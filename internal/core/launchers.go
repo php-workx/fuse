@@ -127,8 +127,8 @@ var launcherSpecs = map[string]launcherSpec{
 	},
 	"runuser": {
 		escalate:   true,
-		valueFlags: flagSet("-u", "--user", "-g", launcherFlagGroup, "-G", "--supp-group", "-s", "--shell", "-w"),
-		shellFlags: flagSet("-c", launcherFlagCommand),
+		valueFlags: flagSet("-u", "--user", "-g", launcherFlagGroup, "-G", "--supp-group", "-s", "--shell", "-w", "--whitelist-environment"),
+		shellFlags: flagSet("-c", launcherFlagCommand, "--session-command"),
 	},
 	"pkexec": {escalate: true, valueFlags: flagSet("--user", "-u")},
 	"sg":     {positionals: 1, shellFlags: flagSet("-c")},
@@ -143,6 +143,10 @@ func handleLauncher(tokens []string, i, depth int, firstToken string, result *Cl
 	spec, isLauncher := launcherSpecs[firstToken]
 	switch {
 	case isLauncher:
+		if firstToken == "runuser" {
+			spec = runuserMode(tokens[i+1:], spec)
+			result.EscalateClassification = true
+		}
 		innerCmd, ok = extractLauncherCommand(tokens, i, spec)
 	case firstToken == "git":
 		innerCmd, ok = gitCommandWithoutGlobalOptions(tokens, i)
@@ -156,6 +160,26 @@ func handleLauncher(tokens []string, i, depth int, firstToken string, result *Cl
 		result.EscalateClassification = true
 	}
 	return true
+}
+
+// runuser -u USER launches an argv command; without -u it uses su-style
+// shell flags, which may follow the username.
+func runuserMode(args []string, spec launcherSpec) launcherSpec {
+	for i := 0; i < len(args); i++ {
+		t := args[i]
+		if t == "--" || !strings.HasPrefix(t, "-") || spec.shellFlags[t] {
+			break
+		}
+		if strings.HasPrefix(t, "-u") || t == "--user" || strings.HasPrefix(t, "--user=") {
+			spec.shellFlags = nil
+			return spec
+		}
+		if spec.valueFlags[t] {
+			i++
+		}
+	}
+	spec.shellOnly = true
+	return spec
 }
 
 // extractLauncherCommand returns the command the launcher at tokens[i] runs.

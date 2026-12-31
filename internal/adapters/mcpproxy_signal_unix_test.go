@@ -68,7 +68,11 @@ func TestRunMCPProxy_SignalCleanup(t *testing.T) {
 			if downstreamPID == 0 {
 				t.Fatal("proxy did not start downstream")
 			}
-			t.Cleanup(func() { _ = syscall.Kill(downstreamPID, syscall.SIGKILL) })
+			t.Cleanup(func() {
+				if downstreamPID != 0 {
+					_ = syscall.Kill(downstreamPID, syscall.SIGKILL)
+				}
+			})
 			if err := cmd.Process.Signal(sig); err != nil {
 				t.Fatal(err)
 			}
@@ -85,6 +89,7 @@ func TestRunMCPProxy_SignalCleanup(t *testing.T) {
 			if err := syscall.Kill(downstreamPID, 0); err == nil {
 				t.Fatal("downstream survived proxy signal")
 			}
+			downstreamPID = 0
 		})
 	}
 }
