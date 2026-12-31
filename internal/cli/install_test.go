@@ -56,7 +56,7 @@ func TestMergeCodexHooksJSON_PreservesUnrelatedHooksAndReplacesFuseHook(t *testi
       {
         "matcher": "Bash",
         "hooks": [
-          {"type": "command", "command": "old fuse hook evaluate", "timeout": 1},
+          {"type": "command", "command": "fuse hook evaluate", "timeout": 1},
           {"type": "command", "command": "other hook", "timeout": 2}
         ]
       },
@@ -92,7 +92,7 @@ func TestMergeCodexHooksJSON_PreservesUnrelatedHooksAndReplacesFuseHook(t *testi
 		entry := raw.(map[string]interface{})
 		command, _ := entry["command"].(string)
 		switch {
-		case command == "old fuse hook evaluate":
+		case command == "fuse hook evaluate":
 			hasOldFuse = true
 		case strings.Contains(command, "fuse hook evaluate"):
 			hasFuse = true

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -599,7 +600,7 @@ func hasFuseHook(settings map[string]interface{}) bool {
 			continue
 		}
 		matcher, _ := entryMap["matcher"].(string)
-		if hasFuseHookInEntry(entryMap) {
+		if hasExpectedHookInEntry(entryMap, fuseHookCommand) {
 			if _, wanted := requiredMatchers[matcher]; wanted {
 				requiredMatchers[matcher] = true
 			}
@@ -614,24 +615,22 @@ func hasFuseHook(settings map[string]interface{}) bool {
 	return true
 }
 
-// hasFuseHookInEntry checks whether a single PreToolUse entry contains
-// the expected fuse hook configuration (command, type, and timeout).
-func hasFuseHookInEntry(entryMap map[string]interface{}) bool {
+// hasExpectedHookInEntry checks the expected command, type, and timeout
+// of a registered Fuse hook for the receiving agent.
+func hasExpectedHookInEntry(entryMap map[string]interface{}, expectedCommand string) bool {
 	hooks, ok := entryMap["hooks"].([]interface{})
 	if !ok {
 		return false
 	}
 	for _, h := range hooks {
-		if isFuseHookDef(h) {
+		if isExpectedHookDef(h, expectedCommand) {
 			return true
 		}
 	}
 	return false
 }
 
-// isFuseHookDef returns true if the hook definition matches the expected
-// fuse hook configuration: command="fuse hook evaluate", type="command", timeout=300.
-func isFuseHookDef(h interface{}) bool {
+func isExpectedHookDef(h interface{}, expectedCommand string) bool {
 	hMap, ok := h.(map[string]interface{})
 	if !ok {
 		return false
@@ -639,7 +638,7 @@ func isFuseHookDef(h interface{}) bool {
 	hookType, _ := hMap["type"].(string)
 	cmd, _ := hMap["command"].(string)
 	timeout, _ := hMap["timeout"].(float64)
-	return cmd == fuseHookCommand && hookType == "command" && (timeout == 30 || timeout == 300)
+	return cmd == expectedCommand && hookType == "command" && (timeout == 30 || timeout == 300)
 }
 
 // checkSQLiteDB checks that the SQLite database is accessible if it exists.
@@ -922,6 +921,9 @@ func checkMCPProxyConfiguration() checkResult {
 
 func checkCodexSecurityPosture() checkResult {
 	configPath := codexConfigPath()
+	if _, err := installFileMode(configPath); err != nil {
+		return checkResult{name: checkNameCodexSecurityPosture, status: "WARN", detail: fmt.Sprintf("cannot inspect Codex config: %v", err)}
+	}
 	data, err := os.ReadFile(configPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -938,8 +940,14 @@ func checkCodexSecurityPosture() checkResult {
 		}
 	}
 
-	configText := string(data)
+	doc, parseErr := parseCodexConfig(string(data))
+	if parseErr != nil {
+		return checkResult{name: checkNameCodexSecurityPosture, status: "WARN", detail: parseErr.Error()}
+	}
 	hooksPath := codexHooksPathFromConfig(configPath)
+	if _, err := installFileMode(hooksPath); err != nil {
+		return checkResult{name: checkNameCodexSecurityPosture, status: "WARN", detail: fmt.Sprintf("cannot inspect Codex hooks: %v", err)}
+	}
 	hooksData, hooksErr := os.ReadFile(hooksPath)
 	if hooksErr != nil && !os.IsNotExist(hooksErr) {
 		return checkResult{
@@ -949,25 +957,31 @@ func checkCodexSecurityPosture() checkResult {
 		}
 	}
 
-	if codexNativeHooksEnabled(configText) {
-		warnings := codexNativeHookWarnings(configText, hooksData)
-		if len(warnings) == 0 {
+	var nativeWarnings []string
+	if codexNativeHooksEnabled(doc) {
+		if hooksErr == nil {
+			var settings map[string]interface{}
+			if err := json.Unmarshal(hooksData, &settings); err != nil {
+				return checkResult{name: checkNameCodexSecurityPosture, status: "WARN", detail: fmt.Sprintf("cannot verify expected Fuse Bash hook: %v", err)}
+			}
+			if err := validateHookSettings(settings); err != nil {
+				return checkResult{name: checkNameCodexSecurityPosture, status: "WARN", detail: fmt.Sprintf("cannot verify expected Fuse Bash hook: %v", err)}
+			}
+		}
+		nativeWarnings = codexNativeHookWarnings(hooksData)
+		if len(nativeWarnings) == 0 {
 			return checkResult{
 				name:   checkNameCodexSecurityPosture,
 				status: "PASS",
 				detail: fmt.Sprintf("Codex native hook looks correct in %s", hooksPath),
 			}
 		}
-		return checkResult{
-			name:    checkNameCodexSecurityPosture,
-			status:  "WARN",
-			detail:  strings.Join(warnings, "; "),
-			fixHint: "fuse install codex",
-			fixFunc: installCodex,
-		}
 	}
 
-	warnings := codexSecurityWarnings(configText)
+	warnings := codexSecurityWarnings(doc)
+	if len(warnings) > 0 {
+		warnings = append(nativeWarnings, warnings...)
+	}
 	if len(warnings) > 0 {
 		return checkResult{
 			name:    checkNameCodexSecurityPosture,

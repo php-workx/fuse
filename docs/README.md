@@ -10,6 +10,8 @@
 
 ## Internal Development
 
+- [MAINTENANCE.md](MAINTENANCE.md) — integration reliability, rule workflow and release checklist.
+
 These documents are internal planning and audit artifacts. They are not required
 for using fuse.
 

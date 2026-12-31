@@ -260,7 +260,11 @@ args = [
 ]
 `
 
-	warnings := codexSecurityWarnings(configText)
+	doc, err := parseCodexConfig(configText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnings := codexSecurityWarnings(doc)
 	for _, warning := range warnings {
 		if strings.Contains(warning, "mcp_servers.fuse-shell.args") {
 			t.Fatalf("expected multiline args array to be accepted, got warnings %v", warnings)

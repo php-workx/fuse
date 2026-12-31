@@ -134,55 +134,38 @@ func appendSandboxBoolWarnings(warnings []string, sandbox map[string]interface{}
 	return warnings
 }
 
-func codexSecurityWarnings(configText string) []string {
+func codexSecurityWarnings(doc codexConfigDocument) []string {
 	var warnings []string
-
-	featuresSection, hasFeatures := tomlSection(configText, "[features]")
+	features, hasFeatures := doc["features"].(map[string]interface{})
 	if !hasFeatures {
 		warnings = append(warnings, "features.shell_tool is not explicitly disabled")
-	} else {
-		shellToolValue := tomlAssignment(featuresSection, "shell_tool")
-		if shellToolValue == "" || shellToolValue != "false" {
-			warnings = append(warnings, "features.shell_tool should be false to disable the built-in Codex shell")
-		}
+	} else if features["shell_tool"] != false {
+		warnings = append(warnings, "features.shell_tool should be false to disable the built-in Codex shell")
 	}
-
-	fuseShellSection, hasFuseShell := tomlSection(configText, "[mcp_servers.fuse-shell]")
-	if !hasFuseShell {
-		warnings = append(warnings, "mcp_servers.fuse-shell is missing")
-		return warnings
+	servers, _ := doc["mcp_servers"].(map[string]interface{})
+	fuseShell, ok := servers[codexFallbackServerName].(map[string]interface{})
+	if !ok {
+		return append(warnings, "mcp_servers.fuse-shell is missing")
 	}
-
-	commandValue := strings.Trim(tomlAssignment(fuseShellSection, "command"), `"`)
-	if commandValue != "fuse" {
+	if fuseShell["command"] != "fuse" {
 		warnings = append(warnings, `mcp_servers.fuse-shell.command should be "fuse"`)
 	}
-
-	argsValue := tomlAssignment(fuseShellSection, "args")
-	if !isExpectedCodexArgs(argsValue) {
+	if !codexFallbackArgsExpected(fuseShell["args"]) {
 		warnings = append(warnings, `mcp_servers.fuse-shell.args should be ["proxy", "codex-shell"]`)
 	}
-
-	return warnings
+	return append(warnings, codexFallbackAvailabilityWarnings(fuseShell)...)
 }
 
-func codexNativeHooksEnabled(configText string) bool {
-	featuresSection, hasFeatures := tomlSection(configText, "[features]")
-	if !hasFeatures {
-		return false
-	}
-	return tomlAssignment(featuresSection, "codex_hooks") == "true"
+func codexNativeHooksEnabled(doc codexConfigDocument) bool {
+	features, _ := doc["features"].(map[string]interface{})
+	return features["codex_hooks"] == true
 }
 
-func codexNativeHookWarnings(configText string, hooksData []byte) []string {
-	var warnings []string
-	if !codexNativeHooksEnabled(configText) {
-		warnings = append(warnings, "features.codex_hooks should be true to enable native Codex hooks")
-	}
+func codexNativeHookWarnings(hooksData []byte) []string {
 	if !codexHooksJSONContainsFuseHook(hooksData) {
-		warnings = append(warnings, "hooks.json is missing the Fuse Bash PreToolUse hook")
+		return []string{"hooks.json is missing the expected Fuse Bash PreToolUse hook"}
 	}
-	return warnings
+	return nil
 }
 
 func codexHooksJSONContainsFuseHook(hooksData []byte) bool {
@@ -210,19 +193,8 @@ func codexHooksJSONContainsFuseHook(hooksData []byte) bool {
 		if matcher != "Bash" {
 			continue
 		}
-		hooks, ok := extractHooksArray(entry)
-		if !ok {
-			continue
-		}
-		for _, hookRaw := range hooks {
-			hook, ok := hookRaw.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			cmd, _ := hook["command"].(string)
-			if isFuseHookCommand(cmd) {
-				return true
-			}
+		if hasExpectedHookInEntry(entry, codexFuseHookCommand) {
+			return true
 		}
 	}
 	return false
@@ -484,124 +456,4 @@ func disableBypassWarning(existing interface{}) string {
 	default:
 		return "permissions.disableBypassPermissionsMode has an invalid type"
 	}
-}
-
-func tomlSection(content, header string) (string, bool) {
-	start := strings.Index(content, header+"\n")
-	if start < 0 {
-		if strings.HasSuffix(content, header) {
-			return header, true
-		}
-		return "", false
-	}
-	end := nextTOMLSectionBoundary(content, start+len(header)+1)
-	return content[start:end], true
-}
-
-func tomlAssignment(section, key string) string {
-	lines := strings.Split(section, "\n")
-	for i := 0; i < len(lines); i++ {
-		value, ok := extractTOMLValue(lines[i], key)
-		if !ok {
-			continue
-		}
-		if value == "" {
-			return ""
-		}
-		if strings.HasPrefix(value, "[") && !hasBalancedTOMLBrackets(value) {
-			return collectMultilineTOMLArray(value, lines[i+1:])
-		}
-		return value
-	}
-	return ""
-}
-
-// extractTOMLValue checks whether a line contains a TOML assignment for the
-// given key. Returns the trimmed value and true if found, or ("", false) otherwise.
-func extractTOMLValue(rawLine, key string) (string, bool) {
-	line := strings.TrimSpace(rawLine)
-	if line == "" || strings.HasPrefix(line, "#") {
-		return "", false
-	}
-	if !strings.HasPrefix(line, key) {
-		return "", false
-	}
-	remainder := strings.TrimSpace(strings.TrimPrefix(line, key))
-	if !strings.HasPrefix(remainder, "=") {
-		return "", false
-	}
-	return strings.TrimSpace(strings.TrimPrefix(remainder, "=")), true
-}
-
-// collectMultilineTOMLArray joins continuation lines until the brackets balance.
-func collectMultilineTOMLArray(initial string, remaining []string) string {
-	var builder strings.Builder
-	builder.WriteString(initial)
-	for _, rawLine := range remaining {
-		next := strings.TrimSpace(rawLine)
-		if next == "" || strings.HasPrefix(next, "#") {
-			continue
-		}
-		builder.WriteString("\n")
-		builder.WriteString(next)
-		if hasBalancedTOMLBrackets(builder.String()) {
-			return builder.String()
-		}
-	}
-	return initial
-}
-
-func hasBalancedTOMLBrackets(value string) bool {
-	depth := 0
-	inString := false
-	escaped := false
-
-	for _, r := range value {
-		switch {
-		case escaped:
-			escaped = false
-		case r == '\\' && inString:
-			escaped = true
-		case r == '"':
-			inString = !inString
-		case !inString && r == '[':
-			depth++
-		case !inString && r == ']':
-			depth--
-			if depth == 0 {
-				return true
-			}
-		default:
-			// Other characters: no action needed.
-		}
-	}
-
-	return false
-}
-
-func isExpectedCodexArgs(value string) bool {
-	value = strings.TrimSpace(value)
-	if value == "" || !strings.HasPrefix(value, "[") || !strings.HasSuffix(value, "]") {
-		return false
-	}
-
-	inner := strings.TrimSpace(value[1 : len(value)-1])
-	if inner == "" {
-		return false
-	}
-
-	parts := strings.Split(inner, ",")
-	var args []string
-	for _, part := range parts {
-		trimmed := strings.TrimSpace(part)
-		if trimmed == "" {
-			continue
-		}
-		if len(trimmed) < 2 || trimmed[0] != '"' || trimmed[len(trimmed)-1] != '"' {
-			return false
-		}
-		args = append(args, trimmed[1:len(trimmed)-1])
-	}
-
-	return len(args) == 2 && args[0] == "proxy" && args[1] == "codex-shell"
 }

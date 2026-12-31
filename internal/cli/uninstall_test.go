@@ -316,7 +316,7 @@ value = "keep"
 
 func TestRemoveCodexIntegration_EmptyInput(t *testing.T) {
 	got := removeCodexIntegration("")
-	if got != "\n" {
-		t.Errorf("expected single newline for empty input, got %q", got)
+	if got != "" {
+		t.Errorf("expected empty input unchanged, got %q", got)
 	}
 }
