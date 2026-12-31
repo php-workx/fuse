@@ -35,6 +35,9 @@ type diagnosticEvidence struct {
 }
 
 type diagnosticResult struct {
+	PolicyState         string `json:"policy_state"`
+	AnalysisInputs      int    `json:"analysis_inputs"`
+	AnalysisSubcommands int    `json:"analysis_subcommands"`
 	diagnosticEvidence
 	SchemaVersion int                  `json:"schema_version"`
 	Profile       string               `json:"profile"`
@@ -50,10 +53,11 @@ func diagnosticSummary(result *core.ClassifyResult, cfg *config.Config) diagnost
 	}
 }
 
-func writeClassifierJSON(w io.Writer, command string, result *core.ClassifyResult, cfg *config.Config) error {
+func writeClassifierJSON(w io.Writer, command string, result *core.ClassifyResult, cfg *config.Config, policyState string) error {
 	sum := sha256.Sum256([]byte(command))
 	report := diagnosticResult{
 		diagnosticEvidence: diagnosticSummary(result, cfg), SchemaVersion: 1, Profile: cfg.Profile,
+		PolicyState: policyState, AnalysisInputs: len(result.InputDigests), AnalysisSubcommands: len(result.SubResults),
 		InputHash: hex.EncodeToString(sum[:]), SubResults: make([]diagnosticEvidence, 0, len(result.SubResults)),
 	}
 	for i := range result.SubResults {

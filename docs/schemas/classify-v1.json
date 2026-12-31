@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fuse dry-run classification diagnostic v1",
+  "type": "object",
+  "required": ["schema_version", "profile", "policy_state", "input_hash", "structural_decision", "effective_decision", "analysis_status", "minimum_decision", "reason_codes", "sub_results"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "profile": {"enum": ["relaxed", "balanced", "strict", "custom"]},
+    "policy_state": {"enum": ["default", "primary", "last_known_good"]},
+    "input_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "analysis_inputs": {"type": "integer", "minimum": 0},
+    "analysis_subcommands": {"type": "integer", "minimum": 0},
+    "sub_results": {"type": "array", "items": {"$ref": "#/$defs/evidence"}}
+  },
+  "allOf": [{"$ref": "#/$defs/evidence"}],
+  "$defs": {
+    "evidence": {
+      "type": "object",
+      "required": ["structural_decision", "effective_decision", "analysis_status", "minimum_decision", "reason_codes"],
+      "properties": {
+        "structural_decision": {"$ref": "#/$defs/decision"},
+        "effective_decision": {"$ref": "#/$defs/decision"},
+        "minimum_decision": {"$ref": "#/$defs/decision"},
+        "analysis_status": {"enum": ["complete", "incomplete", "unknown_simple"]},
+        "reason_codes": {"type": "array", "items": {"type": "string"}},
+        "rule_id": {"type": "string"}
+      }
+    },
+    "decision": {"enum": ["SAFE", "CAUTION", "APPROVAL", "BLOCKED"]}
+  }
+}

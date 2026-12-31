@@ -258,6 +258,12 @@ func (m EventsModel) renderDetail(e *db.EventRecord) string {
 	fmt.Fprintf(&b, "  Source:      %s\n", sanitize(fallbackValue(e.Source)))
 	fmt.Fprintf(&b, "  Session:     %s\n", sanitize(fallbackValue(e.SessionID)))
 	fmt.Fprintf(&b, "  Workspace:   %s\n", sanitize(fallbackValue(e.WorkspaceRoot)))
+	fmt.Fprintf(&b, "  Analysis:    %s\n", sanitize(fallbackValue(e.AnalysisStatus)))
+	fmt.Fprintf(&b, "  Minimum:     %s\n", sanitize(fallbackValue(e.MinimumDecision)))
+	fmt.Fprintf(&b, "  Policy:      %s\n", sanitize(fallbackValue(e.PolicyState)))
+	if len(e.AnalysisReasonCodes) > 0 {
+		writeWrapped(&b, "  Evidence:    ", sanitize(strings.Join(e.AnalysisReasonCodes, ", ")), valueWidth)
+	}
 	renderDetailDuration(&b, e)
 	renderDetailExitCode(&b, e)
 	renderDetailJudge(&b, e, valueWidth)

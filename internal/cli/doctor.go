@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/php-workx/fuse/internal/approve"
 	"github.com/php-workx/fuse/internal/config"
 	"github.com/php-workx/fuse/internal/db"
 	"github.com/php-workx/fuse/internal/judge"
@@ -110,6 +111,7 @@ func gatherDoctorChecks(live, security bool) []checkResult {
 	results = append(results, checkDirectoryStructure())
 	results = append(results, checkConfigYAML())
 	results = append(results, checkCurrentProfile())
+	results = append(results, checkMediationMode())
 	results = append(results, checkJudgeAvailability())
 	results = append(results, checkPolicyYAML())
 	results = append(results, checkClaudeSettings())
@@ -351,7 +353,8 @@ func checkCurrentProfile() checkResult {
 	return checkResult{
 		name:   checkNameCurrentProfile,
 		status: "PASS",
-		detail: profile,
+		detail: fmt.Sprintf("%s; unknown commands: %s; caution fallback: %s; incomplete analysis always requires approval or block",
+			profile, cfg.UnknownCommandPolicy, cfg.CautionFallback),
 	}
 }
 
@@ -431,7 +434,10 @@ func checkPolicyYAML() checkResult {
 	path := config.PolicyPath()
 	switch pol.State {
 	case policy.StateDefault:
-		return checkResult{name: checkNamePolicyYAML, status: "PASS", detail: fmt.Sprintf("default: %s not present (using built-in rules only)", path)}
+		return checkResult{
+			name: checkNamePolicyYAML, status: "PASS",
+			detail: fmt.Sprintf("default: %s not present (using built-in rules only; hash %s)", path, pol.Revision[:12]),
+		}
 	case policy.StateLKG:
 		return checkResult{
 			name: checkNamePolicyYAML, status: "WARN",
@@ -469,14 +475,14 @@ func checkClaudeSettings() checkResult {
 		return checkResult{
 			name:   checkNameClaudeCodeHook,
 			status: "PASS",
-			detail: "fuse hook found in PreToolUse",
+			detail: "fuse hook found in PreToolUse; " + installedFuseMatcherSummary(settings),
 		}
 	}
 
 	return checkResult{
 		name:   checkNameClaudeCodeHook,
 		status: "WARN",
-		detail: fmt.Sprintf("fuse hook not found in %s (run 'fuse install claude')", settingsPath),
+		detail: fmt.Sprintf("required fuse hooks missing in %s (run 'fuse install claude'); %s", settingsPath, installedFuseMatcherSummary(settings)),
 	}
 }
 
@@ -579,40 +585,40 @@ func checkClaudeSecurityPosture() checkResult {
 
 // hasFuseHook checks if the settings map contains a fuse hook entry.
 func hasFuseHook(settings map[string]interface{}) bool {
-	hooksObj, ok := settings["hooks"].(map[string]interface{})
-	if !ok {
-		return false
-	}
+	matchers := configuredFuseMatchers(settings)
+	return matchers["Bash"] && matchers["mcp__.*"]
+}
 
-	preToolUse, ok := hooksObj["PreToolUse"].([]interface{})
-	if !ok {
-		return false
-	}
-
-	requiredMatchers := map[string]bool{
-		"Bash":    false,
-		"mcp__.*": false,
-	}
-
+func configuredFuseMatchers(settings map[string]interface{}) map[string]bool {
+	matchers := make(map[string]bool)
+	hooksObj, _ := settings["hooks"].(map[string]interface{})
+	preToolUse, _ := hooksObj["PreToolUse"].([]interface{})
 	for _, entry := range preToolUse {
 		entryMap, ok := entry.(map[string]interface{})
-		if !ok {
+		if !ok || !hasExpectedHookInEntry(entryMap, fuseHookCommand) {
 			continue
 		}
 		matcher, _ := entryMap["matcher"].(string)
-		if hasExpectedHookInEntry(entryMap, fuseHookCommand) {
-			if _, wanted := requiredMatchers[matcher]; wanted {
-				requiredMatchers[matcher] = true
-			}
-		}
+		matchers[matcher] = true
 	}
+	return matchers
+}
 
-	for _, found := range requiredMatchers {
-		if !found {
-			return false
+func installedFuseMatcherSummary(settings map[string]interface{}) string {
+	matchers := configuredFuseMatchers(settings)
+	native := 0
+	for _, matcher := range []string{"Read", "Write", "Edit", "MultiEdit"} {
+		if matchers[matcher] {
+			native++
 		}
 	}
-	return true
+	present := func(ok bool) string {
+		if ok {
+			return "yes"
+		}
+		return "no"
+	}
+	return fmt.Sprintf("Bash: %s; MCP: %s; native file: %d/4 (configured)", present(matchers["Bash"]), present(matchers["mcp__.*"]), native)
 }
 
 // hasExpectedHookInEntry checks the expected command, type, and timeout
@@ -662,6 +668,11 @@ func checkSQLiteDB() checkResult {
 		}
 	}
 	defer func() { _ = database.Close() }()
+	version, err := database.SchemaVersion()
+	if err != nil {
+		return checkResult{name: checkNameSQLiteDatabase, status: "FAIL", detail: "could not inspect schema version"}
+	}
+	versionDetail := fmt.Sprintf("schema %s, approval envelope v%d", version, approve.SignatureVersion())
 	stale, err := database.LegacyApprovalCount()
 	if err != nil {
 		return checkResult{name: checkNameSQLiteDatabase, status: "FAIL", detail: "could not inspect approval schema"}
@@ -669,7 +680,7 @@ func checkSQLiteDB() checkResult {
 	if stale > 0 {
 		return checkResult{
 			name: checkNameSQLiteDatabase, status: "WARN",
-			detail:  fmt.Sprintf("%d legacy approvals are stale after security migration", stale),
+			detail:  fmt.Sprintf("%d legacy approvals are stale after security migration (%s)", stale, versionDetail),
 			fixHint: "Re-request approval; legacy grants cannot be automatically re-signed",
 		}
 	}
@@ -677,7 +688,7 @@ func checkSQLiteDB() checkResult {
 	return checkResult{
 		name:   checkNameSQLiteDatabase,
 		status: "PASS",
-		detail: dbPath,
+		detail: dbPath + " (" + versionDetail + ")",
 	}
 }
 
@@ -1114,5 +1125,21 @@ func checkApprovalTerminalTrust() checkResult {
 			status: "PASS",
 			detail: "no obvious terminal trust warnings detected",
 		}
+	}
+}
+
+func checkMediationMode() checkResult {
+	const name = "Mediation mode"
+	mode, err := runtimepolicy.LoadMode()
+	if err != nil {
+		return checkResult{name: name, status: "FAIL", detail: err.Error(), fixHint: "Repair Fuse mode markers"}
+	}
+	switch mode {
+	case config.ModeEnabled:
+		return checkResult{name: name, status: "PASS", detail: "enabled; use fuse doctor --security to inspect installed hook coverage"}
+	case config.ModeDryRun:
+		return checkResult{name: name, status: "WARN", detail: "dry run; ordinary structural decisions are not enforced", fixHint: "Use fuse enable to enforce"}
+	default:
+		return checkResult{name: name, status: "WARN", detail: "disabled; requests are not mediated", fixHint: "Use fuse enable to enforce"}
 	}
 }

@@ -616,6 +616,7 @@ func (m ApprovalsModel) approveCmd(scope string) tea.Cmd {
 				Reason:             req.Reason,
 				Source:             "tui",
 				SessionID:          req.SessionID,
+				Metadata:           db.ApprovalActionMetadata(req.ActionKind),
 				UserResponse:       "approved_via_tui (scope: " + scope + ")",
 			})
 		}
@@ -646,6 +647,7 @@ func (m ApprovalsModel) denyCmd() tea.Cmd {
 				Reason:             req.Reason,
 				Source:             "tui",
 				SessionID:          req.SessionID,
+				Metadata:           db.ApprovalActionMetadata(req.ActionKind),
 				UserResponse:       "denied_via_tui",
 			})
 		}

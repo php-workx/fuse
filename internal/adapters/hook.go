@@ -217,29 +217,29 @@ func handleMCPTool(ctx context.Context, req HookRequest, stderr io.Writer, snaps
 
 	// MCP tools don't use tag_overrides — dryrun always allows.
 	if dryRun {
-		logHookEventWithVerdict(req.SessionID, mcpCommand, req.Cwd, mcpResult, structuralDecision, effectiveDecision, resolvedProfile(cfg), mcpVerdict)
+		logHookEventWithVerdict(req.SessionID, mcpCommand, req.Cwd, mcpResult, structuralDecision, effectiveDecision, snapshot, mcpVerdict)
 		return 0
 	}
 
 	switch decision {
 	case core.DecisionBlocked:
 		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. MCP tool call blocked by policy. Do not retry this exact command. Ask the user for guidance.")
-		logHookEventWithVerdict(req.SessionID, mcpCommand, req.Cwd, mcpResult, structuralDecision, effectiveDecision, resolvedProfile(cfg), mcpVerdict)
+		logHookEventWithVerdict(req.SessionID, mcpCommand, req.Cwd, mcpResult, structuralDecision, effectiveDecision, snapshot, mcpVerdict)
 		return 2
 	case core.DecisionCaution:
 		fmt.Fprintf(stderr, "[fuse] CAUTION: MCP tool %s classified as CAUTION\n", boundForAgent(req.ToolName))
-		logHookEventWithVerdict(req.SessionID, mcpCommand, req.Cwd, mcpResult, structuralDecision, effectiveDecision, resolvedProfile(cfg), mcpVerdict)
+		logHookEventWithVerdict(req.SessionID, mcpCommand, req.Cwd, mcpResult, structuralDecision, effectiveDecision, snapshot, mcpVerdict)
 		return allowHookAfterVerification(stderr, verify)
 	case core.DecisionApproval:
 		return handleApproval(ctx, stderr, hookApprovalInput{
 			req: req, result: mcpResult, verdict: mcpVerdict,
-			cfg: cfg, dryRun: dryRun,
+			cfg: cfg, dryRun: dryRun, policyState: string(snapshot.Policy.State),
 			authorization: authorization,
 			raw:           mcpCommand, verify: verify,
 		})
 	default:
 		// SAFE
-		logHookEventWithVerdict(req.SessionID, mcpCommand, req.Cwd, mcpResult, structuralDecision, effectiveDecision, resolvedProfile(cfg), mcpVerdict)
+		logHookEventWithVerdict(req.SessionID, mcpCommand, req.Cwd, mcpResult, structuralDecision, effectiveDecision, snapshot, mcpVerdict)
 		return allowHookAfterVerification(stderr, verify)
 	}
 }
@@ -327,13 +327,13 @@ func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, snap
 	for i := range result.DryRunMatches {
 		m := &result.DryRunMatches[i]
 		logHookEventFields(req.SessionID, input.Command, req.Cwd,
-			string(m.Decision), m.RuleID, m.Reason+" (dryrun-override)")
+			string(m.Decision), m.RuleID, m.Reason+" (dryrun-override)", string(snapshot.Policy.State))
 	}
 
 	// In dryrun mode, only enforce decisions from tag_overrides.
 	// Without TagOverrideEnforced, log and allow all commands.
 	if dryRun && !result.TagOverrideEnforced {
-		logHookEventWithVerdict(req.SessionID, input.Command, req.Cwd, result, structuralDecision, effectiveDecision, resolvedProfile(cfg), verdict)
+		logHookEventWithVerdict(req.SessionID, input.Command, req.Cwd, result, structuralDecision, effectiveDecision, snapshot, verdict)
 		if effectiveDecision == core.DecisionCaution {
 			fmt.Fprintf(stderr, "[fuse] CAUTION: %s\n", boundForAgent(result.Reason))
 		}
@@ -342,7 +342,7 @@ func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, snap
 
 	switch effectiveDecision {
 	case core.DecisionSafe:
-		logHookEventWithVerdict(req.SessionID, input.Command, req.Cwd, result, structuralDecision, effectiveDecision, resolvedProfile(cfg), verdict)
+		logHookEventWithVerdict(req.SessionID, input.Command, req.Cwd, result, structuralDecision, effectiveDecision, snapshot, verdict)
 		return allowHookAfterVerification(stderr, verify)
 
 	case core.DecisionBlocked:
@@ -350,18 +350,18 @@ func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, snap
 		scrubbed := boundForAgent(db.ScrubCredentials(result.Reason))
 		msg := fmt.Sprintf("fuse:POLICY_BLOCK STOP. %s Do not retry this exact command. Ask the user for guidance.", scrubbed)
 		fmt.Fprintln(stderr, msg)
-		logHookEventWithVerdict(req.SessionID, input.Command, req.Cwd, result, structuralDecision, effectiveDecision, resolvedProfile(cfg), verdict)
+		logHookEventWithVerdict(req.SessionID, input.Command, req.Cwd, result, structuralDecision, effectiveDecision, snapshot, verdict)
 		return 2
 
 	case core.DecisionCaution:
 		fmt.Fprintf(stderr, "[fuse] CAUTION: %s\n", boundForAgent(result.Reason))
-		logHookEventWithVerdict(req.SessionID, input.Command, req.Cwd, result, structuralDecision, effectiveDecision, resolvedProfile(cfg), verdict)
+		logHookEventWithVerdict(req.SessionID, input.Command, req.Cwd, result, structuralDecision, effectiveDecision, snapshot, verdict)
 		return allowHookAfterVerification(stderr, verify)
 
 	case core.DecisionApproval:
 		return handleApproval(ctx, stderr, hookApprovalInput{
 			req: req, result: result, verdict: verdict,
-			cfg: cfg, dryRun: dryRun,
+			cfg: cfg, dryRun: dryRun, policyState: string(snapshot.Policy.State),
 			authorization: authorization,
 			raw:           input.Command, verify: verify,
 		})
@@ -374,6 +374,7 @@ func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, snap
 }
 
 type hookApprovalInput struct {
+	policyState   string
 	req           HookRequest
 	result        *core.ClassifyResult
 	verdict       *judge.Verdict
@@ -447,7 +448,10 @@ func handleApproval(ctx context.Context, stderr io.Writer, input hookApprovalInp
 
 	cleanupExecutionState(database, cfg)
 
-	cmd := extractCommandFromResult(result)
+	cmd := input.raw
+	if cmd == "" {
+		cmd = extractCommandFromResult(result)
+	}
 	structuralDecision := StructuralDecision(result, verdict)
 	profile := resolvedProfile(cfg)
 	switch decision {
@@ -457,6 +461,7 @@ func handleApproval(ctx context.Context, stderr io.Writer, input hookApprovalInp
 			StructuralDecision: string(structuralDecision), Profile: profile,
 			RuleID: result.RuleID, Reason: result.Reason, Source: "hook", Agent: hookAgent(), Cwd: req.Cwd,
 		}
+		event.EventAnalysis = db.NewEventAnalysis(result, input.policyState, EffectiveDecision(result, verdict, cfg))
 		applyVerdict(event, verdict)
 		_ = database.LogEvent(event)
 		if code := allowHookAfterVerification(stderr, input.verify); code != 0 {
@@ -470,6 +475,7 @@ func handleApproval(ctx context.Context, stderr io.Writer, input hookApprovalInp
 			StructuralDecision: string(structuralDecision), Profile: profile,
 			RuleID: result.RuleID, Reason: "user denied", Source: "hook", Agent: hookAgent(), Cwd: req.Cwd,
 		}
+		event.EventAnalysis = db.NewEventAnalysis(result, input.policyState, EffectiveDecision(result, verdict, cfg))
 		applyVerdict(event, verdict)
 		_ = database.LogEvent(event)
 		fmt.Fprintln(stderr, "fuse:USER_DENIED STOP. Do not retry this exact command without new user input.")
@@ -478,21 +484,22 @@ func handleApproval(ctx context.Context, stderr io.Writer, input hookApprovalInp
 }
 
 // logHookEventFields logs a hook event with individual fields. Best-effort.
-func logHookEventFields(sessionID, command, cwd, decision, ruleID, reason string) {
+func logHookEventFields(sessionID, command, cwd, decision, ruleID, reason, policyState string) {
 	database, err := db.OpenDB(config.DBPath())
 	if err != nil {
 		return // best-effort: skip if DB unavailable
 	}
 	defer func() { _ = database.Close() }()
 	_ = database.LogEvent(&db.EventRecord{
-		SessionID: sessionID,
-		Command:   command,
-		Decision:  decision,
-		RuleID:    ruleID,
-		Reason:    reason,
-		Source:    "hook",
-		Agent:     hookAgent(),
-		Cwd:       cwd,
+		EventAnalysis: db.NewEventAnalysis(nil, policyState, ""),
+		SessionID:     sessionID,
+		Command:       command,
+		Decision:      decision,
+		RuleID:        ruleID,
+		Reason:        reason,
+		Source:        "hook",
+		Agent:         hookAgent(),
+		Cwd:           cwd,
 	})
 	cfg, _ := config.LoadConfig(config.ConfigPath())
 	cleanupExecutionState(database, cfg)
@@ -574,7 +581,7 @@ func logHookEventWithVerdict(
 	sessionID, command, cwd string,
 	result *core.ClassifyResult,
 	structuralDecision, effectiveDecision core.Decision,
-	profile string,
+	snapshot runtimepolicy.Snapshot,
 	verdict *judge.Verdict,
 ) {
 	database, err := db.OpenDB(config.DBPath())
@@ -587,7 +594,8 @@ func logHookEventWithVerdict(
 		Command:            command,
 		Decision:           string(effectiveDecision),
 		StructuralDecision: string(structuralDecision),
-		Profile:            profile,
+		Profile:            resolvedProfile(snapshot.Config),
+		EventAnalysis:      db.NewEventAnalysis(result, string(snapshot.Policy.State), effectiveDecision),
 		RuleID:             result.RuleID,
 		Reason:             result.Reason,
 		Source:             "hook",
@@ -596,8 +604,7 @@ func logHookEventWithVerdict(
 	}
 	applyVerdict(event, verdict)
 	_ = database.LogEvent(event)
-	cfg, _ := config.LoadConfig(config.ConfigPath())
-	cleanupExecutionState(database, cfg)
+	cleanupExecutionState(database, snapshot.Config)
 }
 
 // extractCommandFromResult returns the raw command from the first sub-result,

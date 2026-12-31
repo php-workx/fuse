@@ -562,6 +562,7 @@ func interceptToolCall(ctx context.Context, msg jsonRPCMessage, dryRun bool, ide
 		return false, jsonRPCErrorResponse(msg["id"], -32000, err.Error()), nil
 	}
 	result := classifyMCPToolCall(name, arguments, snapshot.Evaluator, snapshot.URLs)
+	recordProxyClassification(snapshot, result, dryRun)
 	if dryRun {
 		return true, nil, nil
 	}

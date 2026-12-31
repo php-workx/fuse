@@ -25,7 +25,15 @@ func recordIntegrityFailure(source, agent, session string, err error) {
 	defer func() { _ = database.Close() }()
 	_ = database.LogEvent(&db.EventRecord{
 		SessionID: session, Source: source, Agent: agent,
-		Decision: string(core.DecisionBlocked), StructuralDecision: string(core.DecisionBlocked),
+		EventAnalysis: db.NewEventAnalysis(nil, integrityPolicyState(code), core.DecisionBlocked),
+		Decision:      string(core.DecisionBlocked), StructuralDecision: string(core.DecisionBlocked),
 		RuleID: code, Reason: "runtime integrity check failed; run fuse doctor",
 	})
+}
+
+func integrityPolicyState(code string) string {
+	if code == runtimepolicy.PolicyInvalid {
+		return "invalid"
+	}
+	return "unknown"
 }

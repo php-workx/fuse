@@ -84,7 +84,7 @@ func runTestClassifyWithOptions(command string, jsonOutput bool, profile string)
 	}
 
 	if jsonOutput {
-		return writeClassifierJSON(os.Stdout, command, result, cfg)
+		return writeClassifierJSON(os.Stdout, command, result, cfg, string(snapshot.Policy.State))
 	}
 
 	// Print the result.

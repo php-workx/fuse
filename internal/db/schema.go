@@ -28,6 +28,7 @@ var migrationSteps = []migrationStep{
 	{"5", applyV6, "6"},
 	{"6", applyV7, "7"},
 	{"7", applyV8, "8"},
+	{"8", applyV9, "9"},
 }
 
 func currentSchemaVersion() string {
@@ -284,3 +285,25 @@ func applyV8(db schemaExecutor) error {
 	}
 	return nil
 }
+
+// applyV9 stores observation-only analysis metadata. Old rows remain unknown.
+func applyV9(db schemaExecutor) error {
+	for _, stmt := range []string{
+		`ALTER TABLE events ADD COLUMN analysis_status TEXT NOT NULL DEFAULT 'unknown'`,
+		`ALTER TABLE events ADD COLUMN minimum_decision TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE events ADD COLUMN effective_decision TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE events ADD COLUMN analysis_reason_codes TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE events ADD COLUMN policy_state TEXT NOT NULL DEFAULT 'unknown'`,
+		`ALTER TABLE events ADD COLUMN analysis_subcommands INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE events ADD COLUMN analysis_inputs INTEGER NOT NULL DEFAULT 0`,
+		`UPDATE schema_meta SET value = '9' WHERE key = 'version'`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SchemaVersion is the version actually stored in the opened database.
+func (d *DB) SchemaVersion() (string, error) { return readSchemaVersion(d.db) }

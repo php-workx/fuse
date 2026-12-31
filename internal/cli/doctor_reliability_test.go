@@ -165,7 +165,10 @@ func TestDoctorPolicyRecommendationUsesSyntheticHistory(t *testing.T) {
 	}
 	const command = "fixture-command --label \"long synthetic preference with spaces and a deliberately long value\""
 	for range 3 {
-		if err := database.LogEvent(&db.EventRecord{Command: command, Decision: "APPROVAL", Source: "hook", Agent: "claude", UserResponse: "approved_via_tui (scope: once)"}); err != nil {
+		if err := database.LogEvent(&db.EventRecord{Command: command, Decision: "APPROVAL", Source: "tui", UserResponse: "approved_via_tui (scope: once)", Metadata: db.ApprovalActionMetadata("shell")}); err != nil {
+			t.Fatal(err)
+		}
+		if err := database.LogEvent(&db.EventRecord{Command: command, Decision: "APPROVAL", Source: "hook", Agent: "claude"}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -272,3 +272,15 @@ func TestStatsView_ShortenWorkspacePaths(t *testing.T) {
 		t.Errorf("shortenWorkspacePaths: expected '.../workspaces/fuse', got keys %v", got)
 	}
 }
+
+func TestStatsViewRendersApprovalAndAnalysisBySourceAgent(t *testing.T) {
+	model := NewStatsModel()
+	model.SetSize(120, 50)
+	model.SetData(db.EventSummary{Total: 2, ByAnalysisStatus: map[string]int{"incomplete": 2}, AnalysisBySourceAgent: map[string]int{"hook/claude / incomplete": 2}, ApprovalBySourceAgent: map[string]int{"hook/claude": 2}})
+	output := model.View()
+	for _, want := range []string{"Analysis by source/agent", "Approval by source/agent", "hook/claude / incomplete", "hook/claude"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("missing %q in stats view: %s", want, output)
+		}
+	}
+}

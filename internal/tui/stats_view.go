@@ -67,6 +67,15 @@ func (m StatsModel) View() string {
 	if maxRows < 3 {
 		maxRows = 3
 	}
+	// Four paired sections share the view when source/agent diagnostics exist.
+	showSourceAgent := len(m.summary.AnalysisBySourceAgent) > 0 || len(m.summary.ApprovalBySourceAgent) > 0
+	if showSourceAgent {
+		available := m.height - 10
+		if m.judgeSummary.Evaluated > 0 {
+			available -= 8
+		}
+		maxRows = max(1, available/4)
+	}
 
 	// By Decision + By Agent side by side.
 	left := renderSection("By Decision", m.summary.ByDecision, colWidth, maxRows, labelWidthShort, true)
@@ -84,6 +93,21 @@ func (m StatsModel) View() string {
 	left = renderSection("By Source", m.summary.BySource, colWidth, maxRows, labelWidthShort, false)
 	right = renderSection("By Workspace", shortWorkspaces, colWidth, wsMaxRows, labelWidthWide, false)
 	b.WriteString(sideBySide(left, right, colWidth))
+
+	if len(m.summary.ByAnalysisStatus) > 0 {
+		b.WriteString("\n")
+		left = renderSection("Analysis status", m.summary.ByAnalysisStatus, colWidth, maxRows, labelWidthWide, false)
+		right = renderSection("Analysis reasons", m.summary.ByAnalysisReason, colWidth, maxRows, labelWidthWide, false)
+		b.WriteString(sideBySide(left, right, colWidth))
+	}
+
+	if showSourceAgent {
+		b.WriteString("\n")
+		labelWidth := min(40, max(labelWidthWide, colWidth-15))
+		left = renderSection("Analysis by source/agent", m.summary.AnalysisBySourceAgent, colWidth, maxRows, labelWidth, false)
+		right = renderSection("Approval by source/agent", m.summary.ApprovalBySourceAgent, colWidth, maxRows, labelWidthWide, false)
+		b.WriteString(sideBySide(left, right, colWidth))
+	}
 
 	// Judge Accuracy section (only shown when there are evaluated events).
 	if m.judgeSummary.Evaluated > 0 {

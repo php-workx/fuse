@@ -345,6 +345,7 @@ func executeCodexShellCommand(ctx context.Context, command, cwd, sessionID strin
 			cwd,
 			outcome,
 		)
+		event.EventAnalysis = db.NewEventAnalysis(result, string(snapshot.Policy.State), effectiveDecision)
 		applyVerdict(event, verdict)
 		logEvent(database, event)
 	}
