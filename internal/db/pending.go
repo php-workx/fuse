@@ -77,3 +77,28 @@ func (d *DB) CleanupStalePendingRequests(maxAge time.Duration) (int64, error) {
 	}
 	return result.RowsAffected()
 }
+
+// CreateApprovalForPending atomically claims one matching pending request and
+// inserts its grant. A stale snapshot cannot create a second grant.
+func (d *DB) CreateApprovalForPending(pendingID string, grant Approval) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin pending approval: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	claimed, err := tx.Exec("DELETE FROM pending_requests WHERE id = ? AND decision_key = ? AND session_id = ?", pendingID, grant.DecisionKey, grant.SessionID)
+	if err != nil {
+		return fmt.Errorf("claim pending request: %w", err)
+	}
+	count, err := claimed.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("read pending claim: %w", err)
+	}
+	if count != 1 {
+		return fmt.Errorf("pending request already resolved or changed")
+	}
+	if _, err = tx.Exec(insertApprovalSQL, grant.ID, grant.DecisionKey, grant.Decision, grant.Scope, grant.SessionID, grant.HMAC, grant.ExpiresAt); err != nil {
+		return fmt.Errorf("insert pending approval: %w", err)
+	}
+	return tx.Commit()
+}

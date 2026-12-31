@@ -162,7 +162,7 @@ func classificationNormalizeRecursive(subCommand string, depth int) ClassifiedCo
 	}
 
 	// Extract basename from first token if it contains path separators.
-	firstToken := normalizedExecutionToken(tokens, i, &result)
+	firstToken := normalizedExecutionToken(subCommand, tokens, i, &result)
 	if shouldExtractBasenameToken(firstToken) {
 		normalizedToken := strings.ReplaceAll(firstToken, `\`, "/")
 		firstToken = filepath.Base(normalizedToken)
@@ -1366,16 +1366,7 @@ func handlePowerShellCommand(tokens []string, i, depth int, unbalancedQuotes boo
 
 	result.Outer = strings.Join(tokens[i:], " ")
 
-	if depth < maxRecursionDepth && !unbalancedQuotes {
-		innerResult := classificationNormalizeRecursive(innerCmd, depth+1)
-		result.Inner = append(result.Inner, innerCmd)
-		result.Inner = append(result.Inner, innerResult.Inner...)
-		if innerResult.EscalateClassification {
-			result.EscalateClassification = true
-		}
-	} else {
-		result.Inner = append(result.Inner, innerCmd)
-	}
+	appendWindowsWrapperInner(result, innerCmd, depth, unbalancedQuotes)
 	return true
 }
 
@@ -1423,16 +1414,7 @@ func handleCmdC(tokens []string, i, depth int, unbalancedQuotes bool, result *Cl
 
 	result.Outer = strings.Join(tokens[i:], " ")
 
-	if depth < maxRecursionDepth && !unbalancedQuotes {
-		innerResult := classificationNormalizeRecursive(innerCmd, depth+1)
-		result.Inner = append(result.Inner, innerCmd)
-		result.Inner = append(result.Inner, innerResult.Inner...)
-		if innerResult.EscalateClassification {
-			result.EscalateClassification = true
-		}
-	} else {
-		result.Inner = append(result.Inner, innerCmd)
-	}
+	appendWindowsWrapperInner(result, innerCmd, depth, unbalancedQuotes)
 	return true
 }
 
@@ -1485,15 +1467,27 @@ func handleWslCommand(tokens []string, i, depth int, unbalancedQuotes bool, resu
 
 	result.Outer = strings.Join(tokens[i:], " ")
 
-	if depth < maxRecursionDepth && !unbalancedQuotes {
-		innerResult := classificationNormalizeRecursive(innerCmd, depth+1)
-		result.Inner = append(result.Inner, innerCmd)
-		result.Inner = append(result.Inner, innerResult.Inner...)
-		if innerResult.EscalateClassification {
-			result.EscalateClassification = true
-		}
-	} else {
-		result.Inner = append(result.Inner, innerCmd)
-	}
+	appendWindowsWrapperInner(result, innerCmd, depth, unbalancedQuotes)
 	return true
+}
+
+// appendWindowsWrapperInner preserves the existing wrapper command list and
+// propagates the analysis evidence of its recursively discovered execution paths.
+func appendWindowsWrapperInner(result *ClassifiedCommand, inner string, depth int, unbalancedQuotes bool) {
+	result.Inner = append(result.Inner, inner)
+	if depth >= maxRecursionDepth {
+		result.Evidence.Merge(incompleteEvidence(EvidenceBudgetExhausted))
+		return
+	}
+	if unbalancedQuotes {
+		result.Evidence.Merge(incompleteEvidence(EvidenceWrapperIncomplete))
+		return
+	}
+	child := classificationNormalizeRecursive(inner, depth+1)
+	result.Inner = append(result.Inner, child.Inner...)
+	result.Evidence.Merge(child.Evidence)
+	if child.ExtractionFailed {
+		result.Evidence.Merge(incompleteEvidence(EvidenceWrapperIncomplete))
+	}
+	result.EscalateClassification = result.EscalateClassification || child.EscalateClassification
 }

@@ -314,6 +314,21 @@ func (m *Manager) CreateApproval(decisionKey, decision, scope, sessionID string)
 	return m.db.CreateApproval(id, decisionKey, decision, scope, sessionID, mac, expiresAt)
 }
 
+// CreateScopedPendingApproval binds an exact one-use decision to a single
+// pending request, preventing stale UI or concurrent monitors from duplicating it.
+func (m *Manager) CreateScopedPendingApproval(req db.PendingRequest, decision string) error {
+	if !core.IsScopedApprovalKey(req.DecisionKey) {
+		return fmt.Errorf("pending request is not scoped")
+	}
+	id := uuid.New().String()
+	expiry := scopeExpiry("once").UTC().Format(db.TimestampMillisFormat)
+	grant := db.Approval{
+		ID: id, DecisionKey: req.DecisionKey, Decision: decision, Scope: "once", SessionID: req.SessionID,
+		HMAC: SignApproval(m.secret, id, req.DecisionKey), ExpiresAt: &expiry,
+	}
+	return m.db.CreateApprovalForPending(req.ID, grant)
+}
+
 // ConsumeApproval checks for and consumes an existing approval.
 // Returns the approval decision if valid, or empty Decision if none found.
 func (m *Manager) ConsumeApproval(decisionKey, sessionID string) (core.Decision, error) {

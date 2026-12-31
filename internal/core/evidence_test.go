@@ -185,3 +185,64 @@ func TestMalformedCommandPreservesMandatoryURLBlock(t *testing.T) {
 		t.Fatalf("malformed command lost mandatory URL block: %+v", result)
 	}
 }
+
+func TestCompoundSubstitutionRetainsChildEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		status        core.AnalysisStatus
+	}{
+		{"literal unknown", `printf '%s' "$(fuse-fixture-custom --describe)"`, core.AnalysisUnknownSimple},
+		{"compound unknown", `printf '%s' "$(if pwd; then fuse-fixture-custom --describe; fi)"`, core.AnalysisUnknownSimple},
+		{"compound known", `printf '%s' "$(if pwd; then printf '%s' fixture; fi)"`, core.AnalysisComplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := core.Classify(core.ShellRequest{RawCommand: tc.command, Cwd: t.TempDir()}, policy.NewEvaluator(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Evidence.Status != tc.status {
+				t.Fatalf("status %s want %s: %+v", r.Evidence.Status, tc.status, r.Evidence)
+			}
+		})
+	}
+}
+
+func TestWindowsWrappersRetainNestedEvidence(t *testing.T) {
+	for _, tc := range []struct{ name, command, code string }{
+		{"bash control", `bash -c '"$FUSE_FIXTURE_TOOL"'`, core.EvidenceDynamicExecutable},
+		{"wsl", `wsl -e bash -c '"$FUSE_FIXTURE_TOOL"'`, core.EvidenceDynamicExecutable},
+		{"cmd", `cmd /c bash -c '"$FUSE_FIXTURE_TOOL"'`, core.EvidenceDynamicExecutable},
+		{"pwsh", `powershell -Command bash -c '"$FUSE_FIXTURE_TOOL"'`, core.EvidenceDynamicExecutable},
+		{"wsl bound", `wsl -e wsl -e wsl -e wsl -e printf '%s' fixture`, core.EvidenceBudgetExhausted},
+		{"dynamic env wrapper", `env "$FUSE_FIXTURE_TOOL" --describe`, core.EvidenceDynamicExecutable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := core.Classify(core.ShellRequest{RawCommand: tc.command, Cwd: t.TempDir()}, policy.NewEvaluator(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Decision != core.DecisionApproval || r.Evidence.Status != core.AnalysisIncomplete || !slices.Contains(r.Evidence.Codes, tc.code) {
+				t.Fatalf("nested evidence lost: decision=%s evidence=%+v", r.Decision, r.Evidence)
+			}
+		})
+	}
+}
+
+func TestQuotedWrapperExecutableRetainsLiteralEvidence(t *testing.T) {
+	cwd := t.TempDir()
+	for _, name := range []string{"safe$variant.sh", "safe`variant.sh"} {
+		if err := os.WriteFile(filepath.Join(cwd, name), []byte("printf '%s' fixture"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		literal := "'./" + name + "'"
+		for _, cmd := range []string{literal, "env " + literal, "X=1 " + literal} {
+			r, err := core.Classify(core.ShellRequest{RawCommand: cmd, Cwd: cwd}, policy.NewEvaluator(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Decision != core.DecisionSafe || r.Evidence.Status != core.AnalysisComplete || !slices.Contains(r.Evidence.Codes, core.EvidenceFileInspected) {
+				t.Fatalf("%q: decision=%s evidence=%+v", cmd, r.Decision, r.Evidence)
+			}
+		}
+	}
+}

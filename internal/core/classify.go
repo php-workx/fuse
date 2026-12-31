@@ -1810,6 +1810,31 @@ type extractedSubCommandResult struct {
 }
 
 func classifyExtractedSubCommand(subCmd string, evaluator PolicyEvaluator, cwd string) extractedSubCommandResult {
+	parts, err := SplitCompoundCommand(subCmd)
+	if err != nil {
+		result := classifyExtractedSingle(subCmd, evaluator, cwd)
+		result.evidence.Merge(incompleteEvidence(EvidenceParseError))
+		return result
+	}
+	if len(parts) == 1 {
+		return classifyExtractedSingle(subCmd, evaluator, cwd)
+	}
+	result := extractedSubCommandResult{decision: DecisionSafe, reason: "all extracted commands safe", evidence: completedEvidence("")}
+	for _, part := range parts {
+		partEvaluator := evaluator
+		if evaluator != nil && isCompoundConstruct(part) {
+			partEvaluator = restrictOnlyEvaluator{evaluator}
+		}
+		child := classifyExtractedSingle(part, partEvaluator, cwd)
+		mergeClassificationInto(&result, commandClassificationResult{
+			decision: child.decision, reason: child.reason, evidence: child.evidence,
+			failClosed: child.failClosed, dryRunMatches: child.dryRunMatches, tagOverrideEnforced: child.tagOverrideEnforced,
+		})
+	}
+	return result
+}
+
+func classifyExtractedSingle(subCmd string, evaluator PolicyEvaluator, cwd string) extractedSubCommandResult {
 	classified := ClassificationNormalize(subCmd)
 
 	if classified.ExtractionFailed {

@@ -65,12 +65,44 @@ func explicitExecutablePath(command string) string {
 	return ""
 }
 
-func normalizedExecutionToken(tokens []string, i int, result *ClassifiedCommand) string {
+func normalizedExecutionToken(raw string, tokens []string, i int, result *ClassifiedCommand) string {
 	token := tokens[i]
-	if i > 0 && strings.ContainsAny(token, "$`") {
+	if i > 0 && strings.ContainsAny(token, "$`") && !literalWrappedWord(raw, tokens, i) {
 		result.Evidence.Merge(incompleteEvidence(EvidenceDynamicExecutable))
 	}
 	return token
+}
+
+// Only exempt a wrapper target when the Bash AST accounts for every source
+// token and confirms the actual execution word is literal. Otherwise retain
+// the existing conservative guard until B2's role-aware resolver.
+func literalWrappedWord(raw string, tokens []string, i int) bool {
+	if DetectShellType(raw) != ShellBash {
+		return false
+	}
+	prog, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(raw), "")
+	if err != nil || len(prog.Stmts) != 1 {
+		return false
+	}
+	call, ok := prog.Stmts[0].Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args)+len(call.Assigns) != len(tokens) {
+		return false
+	}
+	index := i - len(call.Assigns)
+	if index < 0 || index >= len(call.Args) {
+		return false
+	}
+	word := call.Args[index]
+	literal, nonempty := literalExecutionParts(word.Parts)
+	if !literal || !nonempty {
+		return false
+	}
+	start, end := int(word.Pos().Offset()), int(word.End().Offset())
+	if start < 0 || end > len(raw) || start >= end {
+		return false
+	}
+	decoded, unbalanced := tokenizeQuoteAware(raw[start:end])
+	return !unbalanced && len(decoded) == 1 && decoded[0] == tokens[i]
 }
 
 // A relative path or a path within the current workspace is never a known

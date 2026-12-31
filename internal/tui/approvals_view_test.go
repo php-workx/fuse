@@ -613,3 +613,50 @@ func TestApprovalsView_ScopedRequestOnlyOffersOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestScopedPendingRequestCannotCreateTwoGrants(t *testing.T) {
+	t.Setenv("FUSE_HOME", t.TempDir())
+	database, err := db.OpenDB(filepath.Join(t.TempDir(), "approvals.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	secret := []byte("01234567890123456789012345678901")
+	key := core.ScopedApprovalKey("old", "fixture", "workspace", "hook", "session")
+	req := db.PendingRequest{ID: "fixture", DecisionKey: key, Command: "fixture", Source: "hook", SessionID: "session"}
+	if err := database.InsertPendingRequest(req); err != nil {
+		t.Fatal(err)
+	}
+	m := NewApprovalsModel(database, secret)
+	m.focus = focusPending
+	m.SetPending([]db.PendingRequest{req})
+	// Two views have the same stale snapshot. Each tries to approve the pending request.
+	updated, first := m.Update(makeKeyMsg('a'))
+	if _, repeat := updated.Update(makeKeyMsg('a')); repeat != nil {
+		t.Fatal("repeated scoped approval accepted before refresh")
+	}
+	if _, deny := updated.Update(makeKeyMsg('d')); deny != nil {
+		t.Fatal("competing scoped denial accepted before refresh")
+	}
+	_, second := m.Update(makeKeyMsg('a'))
+	if first == nil || second == nil {
+		t.Fatal("expected commands from stale independent views")
+	}
+	one, ok := first().(approveResultMsg)
+	if !ok || one.err != nil {
+		t.Fatalf("first approval failed: %+v", one)
+	}
+	two, ok := second().(approveResultMsg)
+	if !ok || two.err == nil {
+		t.Fatalf("second stale approval accepted: %+v", two)
+	}
+	mgr, err := approve.NewManager(database, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []core.Decision{core.DecisionApproval, ""} {
+		if got, err := mgr.ConsumeApproval(key, "session"); got != want || err != nil {
+			t.Fatalf("consume %q %v want %q", got, err, want)
+		}
+	}
+}

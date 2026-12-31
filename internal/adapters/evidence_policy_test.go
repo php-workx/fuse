@@ -351,3 +351,23 @@ func TestResolveExecutionCwdRejectsUnresolvedOrNonDirectory(t *testing.T) {
 		t.Fatalf("cwd alias resolved %q %v; want %q", got, err, want)
 	}
 }
+
+func TestStrictUnknownPolicyChecksCompoundSubstitutionChildren(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		want          core.Decision
+	}{
+		{"unknown child", `printf '%s' "$(if pwd; then fuse-fixture-custom --describe; fi)"`, core.DecisionApproval},
+		{"known children", `printf '%s' "$(if pwd; then printf '%s' fixture; fi)"`, core.DecisionSafe},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := core.Classify(core.ShellRequest{RawCommand: tc.command, Cwd: t.TempDir()}, policy.NewEvaluator(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := EffectiveDecision(result, nil, config.ProfileDefaults(config.ProfileStrict)); got != tc.want {
+				t.Fatalf("effective %s want %s: %+v", got, tc.want, result.Evidence)
+			}
+		})
+	}
+}
