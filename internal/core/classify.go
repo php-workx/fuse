@@ -274,7 +274,8 @@ func ClassifyContext(ctx context.Context, req ShellRequest, evaluator PolicyEval
 	effectiveCwd, suppressCwdEscalation := simpleLeadingAbsoluteCD(subCmds, req.Cwd)
 
 	// Classify all sub-commands and aggregate results.
-	classifyAllSubCommands(ctx, result, subCmds, evaluator, effectiveCwd, req.URLPolicy, run, unprovenCompoundCwd(subCmds, suppressCwdEscalation))
+	inputs := compoundClassificationInputs{cwd: effectiveCwd, urls: req.URLPolicy, unprovenCwd: unprovenCompoundCwd(subCmds, suppressCwdEscalation)}
+	classifyAllSubCommands(ctx, result, subCmds, evaluator, inputs, run)
 
 	// Apply compound-level modifiers.
 	applyCompoundModifiers(result, subCmds, displayNorm, evaluator, suppressCwdEscalation)
@@ -345,11 +346,17 @@ func classifyCompoundSplitError(result *ClassifyResult, displayNorm string, eval
 	return result, nil
 }
 
+type compoundClassificationInputs struct {
+	cwd         string
+	urls        *URLPolicy
+	unprovenCwd bool
+}
+
 // classifyAllSubCommands classifies each sub-command and aggregates results into the overall result.
 func classifyAllSubCommands(
 	ctx context.Context,
-	result *ClassifyResult, subCmds []string, evaluator PolicyEvaluator, cwd string,
-	p *URLPolicy, run *analysisRun, unprovenCwd bool,
+	result *ClassifyResult, subCmds []string, evaluator PolicyEvaluator,
+	inputs compoundClassificationInputs, run *analysisRun,
 ) {
 	overallDecision := DecisionSafe
 	overallReason := "all sub-commands safe"
@@ -361,7 +368,7 @@ func classifyAllSubCommands(
 		if evaluator != nil && len(subCmds) > 1 && isCompoundConstruct(subCmd) {
 			subEvaluator = restrictOnlyEvaluator{evaluator}
 		}
-		sub := classifySubCommand(ctx, subCmd, subEvaluator, cwd, p, run, unprovenCwd)
+		sub := classifySubCommand(ctx, subCmd, subEvaluator, inputs, run)
 		result.SubResults = append(result.SubResults, sub)
 		result.DryRunMatches = append(result.DryRunMatches, sub.DryRunMatches...)
 
@@ -561,14 +568,14 @@ func applyCompoundPolicyMatch(result *ClassifyResult, pr policyResult) {
 
 // classifySubCommand runs the per-sub-command pipeline (steps 4-11).
 func classifySubCommand(
-	ctx context.Context, subCmd string, evaluator PolicyEvaluator, cwd string, p *URLPolicy,
-	run *analysisRun, unprovenCwd bool,
+	ctx context.Context, subCmd string, evaluator PolicyEvaluator,
+	inputs compoundClassificationInputs, run *analysisRun,
 ) (sub SubCommandResult) {
 	sub = SubCommandResult{Command: subCmd}
 	if !run.consumeText(ctx, subCmd) {
 		sub.Evidence = incompleteEvidence(EvidenceBudgetExhausted)
 		var code string
-		sub.Decision, sub.Reason, code = budgetRestriction(subCmd, evaluator, p)
+		sub.Decision, sub.Reason, code = budgetRestriction(subCmd, evaluator, inputs.urls)
 		if sub.Decision == DecisionBlocked {
 			sub.Evidence.Merge(NewAnalysisEvidence(AnalysisComplete, code, DecisionBlocked))
 		}
@@ -608,11 +615,11 @@ func classifySubCommand(
 
 	// Step 4a: Classification normalize.
 	classified := classificationNormalizeRecursive(ctx, subCmd, 0, run, sub.Evidence)
-	classified.ForeignContext = classified.ForeignContext || unprovenCwd
+	classified.ForeignContext = classified.ForeignContext || inputs.unprovenCwd
 	sub.Evidence.Merge(classified.Evidence)
 	var fileInspection *FileInspection
 	if !classified.ForeignContext && !unresolvedExecutionReference(classified.Evidence) {
-		fileInspection = inspectReferencedFile(ctx, subCmd, cwd, run)
+		fileInspection = inspectReferencedFile(ctx, subCmd, inputs.cwd, run)
 	}
 	if fileInspection != nil {
 		sub.FileHash = fileInspection.Hash
@@ -630,7 +637,7 @@ func classifySubCommand(
 	}
 
 	// Classify all commands (outer + inner), take most restrictive.
-	classifyAllNormalizedCommands(ctx, &sub, classified, evaluator, cwd, fileInspection, run)
+	classifyAllNormalizedCommands(ctx, &sub, classified, evaluator, inputs.cwd, fileInspection, run)
 
 	if rawPolicyMatch != nil {
 		sub.DryRunMatches = append(sub.DryRunMatches, rawPolicyMatch.dryRunMatches...)
@@ -657,10 +664,10 @@ func classifySubCommand(
 	detectFailClosedApproval(&sub, fileInspection)
 
 	// Extract and classify inline script bodies (heredocs, $() contents).
-	applyInlineClassification(ctx, &sub, subCmd, evaluator, cwd, run, classified.ForeignContext)
+	applyInlineClassification(ctx, &sub, subCmd, evaluator, inputs.cwd, run, classified.ForeignContext)
 
 	// URL inspection: scan command and extracted inline bodies for URLs (SEC-006).
-	applyURLInspection(&sub, subCmd, sub.InlineBody, p)
+	applyURLInspection(&sub, subCmd, sub.InlineBody, inputs.urls)
 	if uninspectedExplicitPath(subCmd, classified.Outer, sub.Evidence, fileInspection) {
 		sub.Evidence.Merge(incompleteEvidence(EvidenceInspectionUnavailable))
 	}
@@ -694,8 +701,7 @@ func classifyAllNormalizedCommands(
 			currentInspection = fileInspection
 		}
 		classification := classifySingleCommand(ctx,
-			cmd, evaluator, cwd, currentInspection, classified.ForeignContext,
-			unresolvedExecutionReference(classified.Evidence), run,
+			cmd, evaluator, cwd, currentInspection, &classified, run,
 		)
 		if classification.evidence.Status == AnalysisUnknownSimple && isCompoundConstruct(cmd) {
 			classification.evidence = completedEvidence("")
@@ -1152,7 +1158,7 @@ type commandClassificationResult struct {
 func classifySingleCommand(
 	ctx context.Context,
 	cmd string, evaluator PolicyEvaluator, cwd string, fileInspection *FileInspection,
-	foreignContext, unresolvedReference bool, run *analysisRun,
+	classified *ClassifiedCommand, run *analysisRun,
 ) (result commandClassificationResult) {
 	if !run.consumeText(ctx, cmd) {
 		d, reason, code := budgetRestriction(cmd, evaluator, nil)
@@ -1167,14 +1173,14 @@ func classifySingleCommand(
 	basename := extractBasename(cmd)
 
 	// Foreign filesystem/cwd cannot be certified by local binary or file inspection.
-	if foreignContext {
+	if classified.ForeignContext {
 		if syntacticReferencedInput(cmd) || explicitExecutablePath(cmd) != "" {
 			run.recordInputDigest("")
 			defer func() { result.evidence.Merge(incompleteEvidence(EvidenceDynamicContext)) }()
 		}
 	} else {
 		var identity *commandClassificationResult
-		fileInspection, identity = inspectLocalClassificationInputs(ctx, cmd, cwd, fileInspection, unresolvedReference, run)
+		fileInspection, identity = inspectLocalClassificationInputs(ctx, cmd, cwd, fileInspection, unresolvedExecutionReference(classified.Evidence), run)
 		if identity != nil {
 			return *identity
 		}
@@ -1946,8 +1952,7 @@ func classifyExtractedSingle(
 			currentInspection = fileInspection
 		}
 		classification := classifySingleCommand(ctx,
-			cmd, evaluator, cwd, currentInspection, classified.ForeignContext,
-			unresolvedExecutionReference(classified.Evidence), run,
+			cmd, evaluator, cwd, currentInspection, &classified, run,
 		)
 		if classification.evidence.Status == AnalysisUnknownSimple && isCompoundConstruct(cmd) {
 			classification.evidence = completedEvidence("")
