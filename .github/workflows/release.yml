@@ -36,4 +36,71 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+  update-homebrew-formula:
+    name: Update Homebrew Formula
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check release and generate formula
+        id: formula
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          stable=$(gh release view "$RELEASE_TAG" --repo php-workx/fuse \
+            --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease) | not')
+          if [[ "$stable" != true ]]; then
+            echo "Skipping Homebrew publication for a non-stable release"
+            exit 0
+          fi
+          latest=$(gh release view --repo php-workx/fuse --json tagName --jq .tagName)
+          publish=$(bash scripts/can-publish-homebrew.sh "$RELEASE_TAG" "$latest")
+          if [[ "$publish" != true ]]; then
+            echo 'Skipping publication because a newer stable release exists'
+            exit 0
+          fi
+          gh release download "$RELEASE_TAG" --repo php-workx/fuse \
+            --pattern checksums.txt --dir "$RUNNER_TEMP/fuse-release"
+          bash scripts/generate-homebrew-formula.sh "$RELEASE_TAG" \
+            "$RUNNER_TEMP/fuse-release/checksums.txt" >"$RUNNER_TEMP/fuse.rb"
+          echo 'publish=true' >>"$GITHUB_OUTPUT"
+
+      - name: Push formula to shared tap
+        if: steps.formula.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || (echo 'TAP_GITHUB_TOKEN is required' >&2; exit 1)
+          gh auth setup-git --hostname github.com
+          git clone https://github.com/php-workx/homebrew-tap.git "$RUNNER_TEMP/fuse-homebrew-tap"
+          cd "$RUNNER_TEMP/fuse-homebrew-tap"
+          mkdir -p Formula
+          if [[ -f Formula/fuse.rb ]]; then
+            current=$(sed -nE 's/^  version "([^"[:space:]]+)"$/\1/p' Formula/fuse.rb)
+            publish=$(bash "$GITHUB_WORKSPACE/scripts/can-publish-homebrew.sh" "$RELEASE_TAG" "v$current")
+            if [[ "$publish" != true ]]; then
+              echo 'Skipping publication because the tap already has a newer formula'
+              exit 0
+            fi
+          fi
+          cp "$RUNNER_TEMP/fuse.rb" Formula/fuse.rb
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git add Formula/fuse.rb
+          if git diff --cached --quiet -- Formula/fuse.rb; then
+            echo 'Formula is already current'
+            exit 0
+          fi
+          git commit -m "fuse ${RELEASE_TAG#v}"
+          git push
