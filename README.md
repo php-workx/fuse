@@ -98,7 +98,7 @@ how to [recognize and fix a stale hook binary](docs/QUICKSTART.md#detecting-a-st
 
 - **Not a sandbox** — hook mode has a TOCTOU window (the agent executes after fuse allows)
 - **Not a replacement for OS-level security** (seccomp, AppArmor, containers)
-- **Not infallible** — classification is heuristic and regex-based
+- **Not infallible** — classification combines heuristic rules with bounded structural shell analysis
 - **Not a monitoring daemon** — it runs per-invocation, not as a background service
 
 See [docs/TRUST_MODEL.md](docs/TRUST_MODEL.md) for the full security model, threat

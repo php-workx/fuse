@@ -8,11 +8,92 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
-- Bind grants to exact operation, resolved execution context, validated policy and
-  MCP server identity; verify the complete signed approval inside the atomic
-  authorization transaction and revalidate before mediated execution or forwarding.
-- Upgrade approval storage to schema v8. Legacy approvals are retained as stale
-  history and require reapproval; stale pending requests no longer authorize retry.
+- Honor `caution_fallback: approve` when an active judge review fails or cannot
+  complete; do not bypass cached denials or lower more restrictive decisions. (#20)
+- Fail closed on invalid enforcement configuration, invalid policy without a
+  usable last-known-good fallback, or malformed mediated requests. Validate and
+  atomically refresh a bounded last-known-good policy, and expose the effective
+  policy state in doctor. (#21)
+- Report structural analysis completeness and evidence independently of policy
+  outcomes. Incomplete analysis has a mandatory approval floor that permissive
+  overrides and judge downgrades cannot clear. Unknown literal commands are
+  configurable through `unknown_command_policy`; strict now defaults to approval.
+  Unverified requests requiring approval are limited to exact-context one-use
+  authorizations where supported; otherwise they are denied. (#22)
+- Bound shell execution-role analysis, including nested commands, executable
+  words, targets, redirects, wrappers and interpreter input. Verify complete
+  referenced-file digests and refuse to claim unavailable identities. (#24)
+- Distinguish proven literal output and interpreter stdin from executable shell;
+  preserve restrictive policy and protected output destination checks. (#26)
+- Bind grants to exact operation, resolved execution context, validated policy
+  and MCP server identity. Authenticate grant and pending-request fields, verify
+  and consume grants transactionally, and revalidate before mediated execution
+  or forwarding. **Schema v8 invalidates legacy grants** and removes old pending
+  prompts; history is retained and authorization must be requested again. (#23)
+- Extend filesystem removal, archive mutation/extraction, process termination,
+  shell startup, Git/cloud CLI context and find-action checks with argument-role
+  and protected-target evidence. (#27, #28)
+- Inspect sensitive relative output redirects only where the working directory is
+  proven; retain approval for unproven, nested and compound contexts. Distinguish
+  descriptor operations and standard output devices from file destinations. (#29)
+- Classify advertised destructive MCP tool-name prefixes as structural APPROVAL;
+  apply the configured CAUTION fallback and revalidate the effective decision
+  alongside signed operation/policy context before proxy forwarding. Preserve
+  explicit policy overrides, mandatory floors and hook judge behavior; the proxy
+  does not invoke a judge. Record structural and effective decisions separately
+  without retaining tool names or arguments. A name is not proof of actual
+  capabilities. (#32)
+
+### Added
+
+- Profile-aware `fuse test classify --json` and read-only event replay with
+  structural/effective decisions, bounded evidence, comparable unique-key
+  denominators and explicit exclusions. Add bounded classifier fuzzing and
+  benchmark/regression gates. Replay is diagnostic, not execution or a measure
+  of representative production approval rates. (#30)
+- Additive event schema v9 keeps diagnostic observations separate from signed v8
+  authorizations and historical outcomes. Provide versioned v2 event, stats and
+  aggregate replay exports that omit raw command/request data, private reasons,
+  workspaces, approval identifiers and other private labels. Existing local JSON
+  contracts remain; old observations remain unknown rather than being inferred. (#31)
+- Show evidence and policy state in doctor and monitor. Count approvals required
+  using effective decisions; exclude TUI responses from comparable shell replay.
+  Policy recommendations use only explicit recorded TUI approvals of verified
+  shell requests, not classification events or native-file/MCP approvals. (#31)
+
+### Fixed
+
+- Validate Claude and Codex settings before changing integrations, preserve
+  unrelated configuration, stage replacements and serialize Fuse install,
+  uninstall and purge with OS-backed locks. Refuse purge if hook cleanup fails;
+  clarify the recovery path for interrupted integration switches. (#25)
+- Strengthen unpublished snapshot CI for the six archive targets and six Linux
+  packages: verify required checksum records and packaged-binary mediation, and
+  validate Homebrew formula generation and stable version ordering. (#25)
+- Publish the stable Homebrew formula in an independent retryable release job to
+  the shared `php-workx/homebrew-tap`; retries cannot downgrade a newer formula
+  or republish binary assets. (#19)
+
+### Upgrade and compatibility
+
+- Stop Fuse and agent processes before upgrading; privately back up the entire
+  local `state/` directory, including SQLite WAL/SHM files if present. Older
+  binaries cannot use the upgraded schema. Re-request approvals; never restore
+  stale grants or edit signatures/schema manually. See [Trust model](docs/TRUST_MODEL.md)
+  and [event diagnostics](docs/EVENT_DIAGNOSTICS.md).
+- Some previously benign nested/compound relative redirects now require approval
+  when context cannot be proven. The challenge-heavy synthetic comparison is not
+  representative of production; no production prompt-rate or latency claim.
+- The declared minimum Go version remains 1.25.8; CI and release builds use Go 1.26.x.
+  Add BurntSushi/toml v1.6.0 and go-cmp v0.7.0. The independent grouped dependency
+  update #18 is not part of this release.
+- Public beta; Claude Code is the primary integration, Codex is beta and Windows
+  is early-adopter testing. Cross-build/lint do not verify native Windows installer,
+  lock or hook behavior; stop running Fuse processes before replacing the binary.
+  Run `fuse doctor` and `fuse doctor --security` after upgrading.
+- Fuse gates only mediated operations and is not an OS sandbox. Hook-mode
+  execution is controlled by the agent after Fuse returns. Code Mode and other
+  alternate execution paths are not certified or automatically intercepted.
 
 ## [0.1.3] - 2026-12-31
 
