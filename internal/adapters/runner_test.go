@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -8,8 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/php-workx/fuse/internal/config"
 	"github.com/php-workx/fuse/internal/core"
-	"github.com/php-workx/fuse/internal/policy"
+	"github.com/php-workx/fuse/internal/runtimepolicy"
 )
 
 func TestBuildChildEnv(t *testing.T) {
@@ -499,14 +501,23 @@ func TestExecuteCommand_EnabledBlockedCommand(t *testing.T) {
 	}
 }
 
-func TestReverifyDecisionKeyDetectsChangedScript(t *testing.T) {
-	tmpDir := t.TempDir()
+func TestRevalidateShellDetectsChangedScript(t *testing.T) {
+	withFuseHome(t)
+	enableFuseForTest(t)
+	snap, err := runtimepolicy.Load(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpDir, err := resolveExecutionCwd(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	scriptPath := filepath.Join(tmpDir, "task.py")
 	if err := os.WriteFile(scriptPath, []byte("print('safe')\n"), 0o644); err != nil {
 		t.Fatalf("failed to write script: %v", err)
 	}
 
-	evaluator := policy.NewEvaluator(nil)
+	evaluator := snap.Evaluator
 	req := core.ShellRequest{
 		RawCommand: "python task.py",
 		Cwd:        tmpDir,
@@ -518,11 +529,14 @@ func TestReverifyDecisionKeyDetectsChangedScript(t *testing.T) {
 		t.Fatalf("initial classify failed: %v", err)
 	}
 
+	if err := revalidateShell(context.Background(), config.ModeEnabled, req, shellAuthorization(snap, req, result)); err != nil {
+		t.Fatalf("unchanged script revalidation failed: %v", err)
+	}
 	if err := os.WriteFile(scriptPath, []byte("import boto3\nboto3.client('cloudformation').delete_stack(StackName='prod')\n"), 0o644); err != nil {
 		t.Fatalf("failed to modify script: %v", err)
 	}
 
-	if err := reverifyDecisionKey(req, evaluator, result.DecisionKey); err == nil {
-		t.Fatal("expected reverifyDecisionKey to detect modified script")
+	if err := revalidateShell(context.Background(), config.ModeEnabled, req, shellAuthorization(snap, req, result)); err == nil {
+		t.Fatal("expected fresh authorization revalidation to detect modified script")
 	}
 }

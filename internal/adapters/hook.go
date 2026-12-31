@@ -31,8 +31,8 @@ var hookTimeout = 300 * time.Second
 // pendingApprovalMsg tells the agent the approval is still pending.
 // Used when the hook times out before the user approves via the TUI.
 const pendingApprovalMsg = "fuse:PENDING_APPROVAL WAIT. This command requires user approval " +
-	"via fuse monitor. The approval request has been queued. " +
-	"Wait 30-60 seconds, then retry the same command."
+	"via fuse monitor. The approval request expired without authorization. " +
+	"Retry the same command to request fresh approval; expired responses cannot authorize a future invocation."
 
 // pendingApprovalMessage returns a platform-aware message for pending approvals.
 // On Windows, the approval TUI is not yet available, so the message tells the
@@ -134,6 +134,11 @@ func runHookInternal(ctx context.Context, stdin io.Reader, stderr io.Writer) int
 		return 2
 	}
 	var req HookRequest
+	fields, decodeErr := decodeJSONObject(data)
+	if decodeErr != nil || !exactJSONFields(fields, "tool_name", "tool_input", "session_id", "cwd") {
+		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Invalid or ambiguous JSON input.")
+		return 2
+	}
 	if parseErr := json.Unmarshal(data, &req); parseErr != nil {
 		slog.Error("invalid JSON input", "error", parseErr)
 		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Invalid JSON input. Do not retry this exact command. Ask the user for guidance.")
@@ -166,7 +171,7 @@ func runHookInternal(ctx context.Context, stdin io.Reader, stderr io.Writer) int
 	case req.ToolName == "Bash":
 		exitCode = handleBashTool(ctx, req, stderr, snapshot, dryRun)
 	default:
-		exitCode = handleNativeFileTool(req, stderr, cfg, dryRun)
+		exitCode = handleNativeFileTool(ctx, req, stderr, snapshot, dryRun)
 	}
 
 	return exitCode
@@ -176,8 +181,8 @@ func runHookInternal(ctx context.Context, stdin io.Reader, stderr io.Writer) int
 func handleMCPTool(ctx context.Context, req HookRequest, stderr io.Writer, snapshot runtimepolicy.Snapshot, dryRun bool) int {
 	cfg := snapshot.Config
 	// Parse tool_input as a generic map for MCP argument scanning.
-	var args map[string]interface{}
-	if err := json.Unmarshal(req.ToolInput, &args); err != nil || args == nil {
+	args, err := decodeJSONObject(req.ToolInput)
+	if err != nil {
 		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Invalid MCP tool_input object.")
 		return 2
 	}
@@ -185,7 +190,17 @@ func handleMCPTool(ctx context.Context, req HookRequest, stderr io.Writer, snaps
 
 	// LLM judge: get a second opinion on MCP tool classification.
 	mcpResult := classifyMCPToolCall(req.ToolName, args, snapshot.Evaluator, snapshot.URLs)
-	bindHookScopedApproval(mcpResult, req, mcpCommand, "mcp-hook")
+	server := hookMCPIdentity(req.ToolName)
+	authorization := mcpAuthorization(snapshot, server, req.ToolName, args, mcpResult, req.SessionID)
+	authorization.cwd = server
+	verify := func() error {
+		fresh, err := revalidateSnapshot(ctx, config.ModeEnabled)
+		if err != nil {
+			return err
+		}
+		r := classifyMCPToolCall(req.ToolName, args, fresh.Evaluator, fresh.URLs)
+		return verifyAuthorization(authorization, mcpAuthorization(fresh, server, req.ToolName, args, r, req.SessionID), r)
+	}
 	mcpPromptCtx := judge.PromptContext{
 		Command:         mcpCommand,
 		Cwd:             req.Cwd,
@@ -214,13 +229,18 @@ func handleMCPTool(ctx context.Context, req HookRequest, stderr io.Writer, snaps
 	case core.DecisionCaution:
 		fmt.Fprintf(stderr, "[fuse] CAUTION: MCP tool %s classified as CAUTION\n", boundForAgent(req.ToolName))
 		logHookEventWithVerdict(req.SessionID, mcpCommand, req.Cwd, mcpResult, structuralDecision, effectiveDecision, resolvedProfile(cfg), mcpVerdict)
-		return 0
+		return allowHookAfterVerification(stderr, verify)
 	case core.DecisionApproval:
-		return handleApproval(req, mcpResult, mcpVerdict, stderr, cfg, dryRun)
+		return handleApproval(ctx, stderr, hookApprovalInput{
+			req: req, result: mcpResult, verdict: mcpVerdict,
+			cfg: cfg, dryRun: dryRun,
+			authorization: authorization,
+			raw:           mcpCommand, verify: verify,
+		})
 	default:
 		// SAFE
 		logHookEventWithVerdict(req.SessionID, mcpCommand, req.Cwd, mcpResult, structuralDecision, effectiveDecision, resolvedProfile(cfg), mcpVerdict)
-		return 0
+		return allowHookAfterVerification(stderr, verify)
 	}
 }
 
@@ -248,9 +268,9 @@ func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, snap
 		return 2
 	}
 
-	var input BashToolInput
-	if err := json.Unmarshal(req.ToolInput, &input); err != nil {
-		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Invalid tool_input JSON. Do not retry this exact command. Ask the user for guidance.")
+	input, decodeErr := decodeBashToolInput(req.ToolInput)
+	if decodeErr != nil {
+		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Invalid or ambiguous Bash tool input.")
 		return 2
 	}
 
@@ -263,7 +283,7 @@ func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, snap
 	// Classify the command.
 	shellReq := core.ShellRequest{
 		RawCommand: input.Command,
-		Cwd:        req.Cwd,
+		Cwd:        knownHookCwd(req.Cwd),
 		Source:     "hook",
 		SessionID:  req.SessionID,
 		URLPolicy:  snapshot.URLs,
@@ -282,6 +302,16 @@ func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, snap
 	}
 
 	bindHookScopedApproval(result, req, input.Command, "hook")
+	authorization := shellAuthorization(snapshot, shellReq, result)
+	mode := config.ModeEnabled
+	if dryRun {
+		mode = config.ModeDryRun
+	}
+	verify := func() error {
+		next := shellReq
+		next.Cwd = req.Cwd
+		return revalidateShell(ctx, mode, next, authorization)
+	}
 
 	// LLM judge: get a second opinion on the classification.
 	// Skip for tag-override-enforced results — policy overrides are authoritative.
@@ -313,7 +343,7 @@ func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, snap
 	switch effectiveDecision {
 	case core.DecisionSafe:
 		logHookEventWithVerdict(req.SessionID, input.Command, req.Cwd, result, structuralDecision, effectiveDecision, resolvedProfile(cfg), verdict)
-		return 0
+		return allowHookAfterVerification(stderr, verify)
 
 	case core.DecisionBlocked:
 		// Scrub the reason to avoid echoing destructive patterns back into the agent's context.
@@ -326,10 +356,15 @@ func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, snap
 	case core.DecisionCaution:
 		fmt.Fprintf(stderr, "[fuse] CAUTION: %s\n", boundForAgent(result.Reason))
 		logHookEventWithVerdict(req.SessionID, input.Command, req.Cwd, result, structuralDecision, effectiveDecision, resolvedProfile(cfg), verdict)
-		return 0
+		return allowHookAfterVerification(stderr, verify)
 
 	case core.DecisionApproval:
-		return handleApproval(req, result, verdict, stderr, cfg, dryRun)
+		return handleApproval(ctx, stderr, hookApprovalInput{
+			req: req, result: result, verdict: verdict,
+			cfg: cfg, dryRun: dryRun,
+			authorization: authorization,
+			raw:           input.Command, verify: verify,
+		})
 
 	default:
 		// Unknown decision: fail-closed.
@@ -338,8 +373,20 @@ func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, snap
 	}
 }
 
+type hookApprovalInput struct {
+	req           HookRequest
+	result        *core.ClassifyResult
+	verdict       *judge.Verdict
+	cfg           *config.Config
+	dryRun        bool
+	authorization authorizationContext
+	raw           string
+	verify        func() error
+}
+
 // handleApproval handles the APPROVAL decision path, which requires DB access.
-func handleApproval(req HookRequest, result *core.ClassifyResult, verdict *judge.Verdict, stderr io.Writer, cfg *config.Config, dryRun bool) int {
+func handleApproval(ctx context.Context, stderr io.Writer, input hookApprovalInput) int {
+	req, result, verdict, cfg := input.req, input.result, input.verdict, input.cfg
 	// No approval mechanism on Windows yet. Short-circuit before opening
 	// the DB or starting the approval manager — there is no TUI to resolve the
 	// request, so polling would just hang for the full hook timeout (~298s).
@@ -376,17 +423,12 @@ func handleApproval(req HookRequest, result *core.ClassifyResult, verdict *judge
 	// Use the hook timeout (minus 2s margin) as the approval context.
 	// This ensures the DB poll respects the hook's timeout budget and doesn't
 	// wait indefinitely with context.Background().
-	approvalCtx, approvalCancel := context.WithTimeout(context.Background(), timeout-2*time.Second)
+	approvalCtx, approvalCancel := context.WithTimeout(ctx, timeout-2*time.Second)
 	defer approvalCancel()
-	decision, err := mgr.RequestApproval(approvalCtx, approve.ApprovalRequest{
-		DecisionKey:    result.ApprovalDecisionKey(),
-		Command:        extractCommandFromResult(result),
-		Reason:         result.Reason,
-		SessionID:      req.SessionID,
-		Source:         "hook",
-		HookMode:       true,
-		NonInteractive: dryRun,
-	})
+	approvalReq := input.authorization.request(input.raw, result.Reason, req.SessionID, "hook")
+	approvalReq.HookMode = true
+	approvalReq.NonInteractive = input.dryRun
+	decision, err := mgr.RequestApproval(approvalCtx, approvalReq)
 	if err != nil {
 		slog.Error("approval error", "error", err)
 		// If the error is from a non-interactive prompt timeout, tell the agent
@@ -417,7 +459,10 @@ func handleApproval(req HookRequest, result *core.ClassifyResult, verdict *judge
 		}
 		applyVerdict(event, verdict)
 		_ = database.LogEvent(event)
-		fmt.Fprintln(stderr, "[fuse] Command approved and executed.")
+		if code := allowHookAfterVerification(stderr, input.verify); code != 0 {
+			return code
+		}
+		fmt.Fprintln(stderr, "[fuse] Command approved.")
 		return 0
 	default:
 		event := &db.EventRecord{
@@ -575,7 +620,7 @@ func openDBAndSecret() (*db.DB, []byte, error) {
 		return nil, nil, fmt.Errorf("open database: %w", err)
 	}
 
-	secret, err := db.EnsureSecret(config.SecretPath())
+	secret, err := database.EnsureApprovalSecret(config.SecretPath())
 	if err != nil {
 		_ = database.Close()
 		return nil, nil, fmt.Errorf("read secret: %w", err)
@@ -606,4 +651,50 @@ func extractFuseDirective(err error) string {
 		return ""
 	}
 	return msg[idx:]
+}
+
+func hookMCPIdentity(name string) string {
+	rest := strings.TrimPrefix(name, "mcp__")
+	server, action, ok := strings.Cut(rest, "__")
+	if !ok || server == "" || action == "" {
+		return ""
+	}
+	return "hook:" + hookAgent() + ":" + server
+}
+
+func allowHookAfterVerification(stderr io.Writer, verify func() error) int {
+	if err := verify(); err != nil {
+		fmt.Fprintf(stderr, "fuse:POLICY_BLOCK STOP. %s. Request fresh authorization.\n", boundForAgent(err.Error()))
+		return 2
+	}
+	return 0
+}
+
+// The typed hook fields have exact protocol names. Go's struct decoder also
+// accepts case variants, which may disagree with the tool's interpretation.
+func exactJSONFields(object map[string]interface{}, fields ...string) bool {
+	for name := range object {
+		for _, field := range fields {
+			if name != field && strings.EqualFold(name, field) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func decodeBashToolInput(raw []byte) (BashToolInput, error) {
+	fields, err := decodeJSONObject(raw)
+	if err != nil || !exactJSONFields(fields, "command") {
+		return BashToolInput{}, fmt.Errorf("invalid or ambiguous Bash command")
+	}
+	var input BashToolInput
+	if value, exists := fields["command"]; exists {
+		command, ok := value.(string)
+		if !ok {
+			return BashToolInput{}, fmt.Errorf("bash command must be a string")
+		}
+		input.Command = command
+	}
+	return input, nil
 }

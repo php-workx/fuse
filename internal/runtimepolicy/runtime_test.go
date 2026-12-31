@@ -116,3 +116,44 @@ func TestRuntimeIntegrityErrorCodes(t *testing.T) {
 		t.Errorf("invalid mode accepted: %v", err)
 	}
 }
+
+func TestAuthorizationFingerprintIsSemanticAndIgnoresObservationSettings(t *testing.T) {
+	setupRuntime(t)
+	writeRuntimeFile(t, config.PolicyPath(), "rules: [{pattern: echo, action: approval}]\n")
+	first, err := Load(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRuntimeFile(t, config.ConfigPath(), "log_level: debug\nmax_event_log_rows: 1234\n")
+	same, err := Load(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Fingerprint() != same.Fingerprint() {
+		t.Fatal("observation-only settings changed authorization")
+	}
+	writeRuntimeFile(t, config.PolicyPath(), "# same semantic policy\nrules:\n - pattern: echo\n   action: approval\n")
+	equivalent, err := Load(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same.Fingerprint() != equivalent.Fingerprint() {
+		t.Fatal("equivalent YAML changed authorization")
+	}
+	writeRuntimeFile(t, config.ConfigPath(), "profile: strict\nllm_judge: {mode: off}\n")
+	strict, err := Load(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strict.Fingerprint() == equivalent.Fingerprint() {
+		t.Fatal("security profile did not change authorization")
+	}
+	writeRuntimeFile(t, config.PolicyPath(), "rules: [{pattern: echo, action: block}]\n")
+	blocked, err := Load(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blocked.Fingerprint() == strict.Fingerprint() {
+		t.Fatal("changed policy did not change authorization")
+	}
+}

@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/php-workx/fuse/internal/approve"
 	"github.com/php-workx/fuse/internal/config"
 	"github.com/php-workx/fuse/internal/core"
+	"github.com/php-workx/fuse/internal/runtimepolicy"
 )
 
 // maxAgentDirectiveBytes is the upper bound the tests hold agent-visible
@@ -101,7 +103,7 @@ rules:
 		},
 	}
 
-	forward, response, err := interceptToolCall(msg, false)
+	forward, response, err := interceptToolCall(context.Background(), msg, false)
 	if err != nil {
 		t.Fatalf("interceptToolCall: %v", err)
 	}
@@ -167,14 +169,25 @@ func TestInterceptToolCall_CachedDenialMessageIsBounded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
-	if err := manager.CreateApproval(computeMCPDecisionKey(name, args), string(core.DecisionBlocked), "once", ""); err != nil {
-		t.Fatalf("cache denial: %v", err)
+	params := map[string]interface{}{"name": name, "arguments": args}
+	msg := jsonRPCMessage{"jsonrpc": "2.0", "id": float64(1), "method": "tools/call", "params": params}
+	writeProfileConfigForBehaviorTest(t, "mcp_proxies: [{name: fixture, command: fixture}]\n")
+	snap, err := runtimepolicy.Load(true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	msg := jsonRPCMessage{
-		"jsonrpc": "2.0", "id": float64(1), "method": "tools/call",
-		"params": map[string]interface{}{"name": name, "arguments": args},
+	proxy, err := findMCPProxy(snap.Config, "fixture")
+	if err != nil {
+		t.Fatal(err)
 	}
-	forward, response, err := interceptToolCall(msg, false)
+	identity := proxyAuthorization{name: "fixture", digest: proxyConfigDigest(secret, proxy), execution: "inert-test-server", secret: secret}
+	result := classifyMCPToolCall(name, args, snap.Evaluator, snap.URLs)
+	key := mcpAuthorization(snap, identity.key(), name, params, result, "").key
+	if err := manager.CreateApproval(key, string(core.DecisionBlocked), "once", ""); err != nil {
+		t.Fatal(err)
+	}
+	forward, response, err := interceptToolCall(context.Background(), msg, false, identity)
+
 	if err != nil || forward {
 		t.Fatalf("cached denial must not be forwarded: %t, %v", forward, err)
 	}

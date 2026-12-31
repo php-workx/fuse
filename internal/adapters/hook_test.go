@@ -511,7 +511,7 @@ func TestRunHook_ApprovalLogsProfileAndStructuralDecision(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
-	if err := manager.CreateApproval(result.DecisionKey, string(core.DecisionApproval), "once", "approval-log"); err != nil {
+	if err := manager.CreateApproval(shellAuthorization(snapshot, req, result).key, string(core.DecisionApproval), "once", "approval-log"); err != nil {
 		t.Fatalf("CreateApproval: %v", err)
 	}
 

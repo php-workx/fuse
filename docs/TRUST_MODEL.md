@@ -73,7 +73,8 @@ fuse disable
 - **TOCTOU in hook mode** — Claude Code or Codex asks fuse for approval, then executes
   the command itself. Fuse cannot guarantee the command that executes is the
   one that was classified. In proxy and run modes, fuse controls execution
-  directly (no TOCTOU gap)
+  directly and rechecks the policy and operation immediately beforehand; OS-level file
+  and symlink changes can still occur after checks
 - **OS-level containment** — fuse does not sandbox the agent. It does not use
   seccomp, AppArmor, namespaces, or containers. It is a classification and
   gating layer, not an isolation boundary
@@ -89,12 +90,58 @@ fuse disable
 
 ### Approval Integrity
 
-- Approval records are HMAC-signed with a per-user secret (`~/.fuse/state/secret.key`)
-- Signatures prevent tampering with stored approvals
-- Approval scopes: `once` (single use), `command` (same command), `session`
-  (same agent session), `forever` (permanent)
-- The secret is generated on first use and stored locally. It is not derived
-  from any external credential.
+- Approval records and pending request displays are authenticated with a per-user
+  HMAC-SHA256 secret (`~/.fuse/state/secret.key`). The grant signature covers
+  its context-bound identity, decision, scope, session, pending identity,
+  creation time and expiry. This is local tamper-evidence, not protection
+  against an OS principal who can modify the DB and its signing secret or
+  delete/restore records.
+- Authorization identities use domain-separated HMAC-SHA256 with the installation
+  secret, avoiding exposed unkeyed fingerprints of environment credentials or
+  operation arguments. Missing or invalid keys cannot mint approval identities.
+  A process-local key is used only for safe-request revalidation when approval
+  state is unavailable; it never creates or looks up grants.
+- An approval is for the exact operation, not a normalized display string.
+  Shell grants include the effective resolved working directory, execution
+  shell/environment context, inspected content and validated policy fingerprint.
+  Native file grants include action and resolved target; MCP grants include
+  configured server identity and complete arguments. Run and fuse-shell can
+  share an identical local-executor grant; native hooks cannot prove the same
+  execution environment, and hook MCP names are isolated from proxy servers. Without a trusted mapping
+  to an actual downstream server the hook allows only exact pending once grants.
+  Unknown or incomplete context permits only an exact pending once approval
+  where supported; otherwise it is denied.
+- Scope durations: `once` (one pending request, expires after one hour),
+  `command` (same exact operation/context, 24 hours), `session` (same exact
+  operation/context and known session, 24 hours), `forever` (no time expiry,
+  still bound to policy and context). Explicit matching denial takes precedence;
+  a consumed one-time denial does not revoke all future grants. Revoke a
+  reusable grant in the monitor to stop future authorizations.
+- Approval selection, signature verification, expiry and once consumption are
+  serialized with revocation through a SQLite transaction. Revocation affects
+  authorizations after that transaction; it does not cancel already granted
+  operations. Inline execution and mediated forwarding re-read current policy
+  and operation immediately before acting. A hook cannot control what the
+  agent executes after return.
+- Pending requests expire or are removed on cancellation; request a fresh
+  approval rather than attempting to approve an expired monitor item.
+
+#### Upgrading approval state
+
+Schema v8 invalidates legacy v1 approvals (their immutable fields were not all
+authenticated) and removes old pending prompts. History and event records are
+preserved; request approvals again. Earlier unkeyed context identities cannot
+match the keyed authorization identities. `fuse doctor` reports retained stale approvals.
+The migration is transactional. Older binaries cannot use upgraded state.
+
+Before upgrading, stop fuse and agents using it, and make a private local backup
+of the entire `$FUSE_HOME/state/` directory when `FUSE_HOME` is set, or
+`~/.fuse/state/` otherwise, including SQLite WAL/SHM files if present.
+Protect the database, secret, and backup with your usual private-file permissions;
+do not upload or share them. Do not downgrade by restoring stale grants: if you
+must restore recovery state, keep agents stopped until you can use the current binary
+and re-request authorization. Never manually edit signatures or schema
+versions.
 
 ## Enforcement Model by Mode
 
@@ -174,10 +221,8 @@ cannot reuse an ordinary cached approval. An MCP proxy without a stable downstre
 request identity denies incomplete analysis rather than forwarding under a broad
 grant. This does not claim that arbitrary dynamic targets, interpreter input or
 shell dialects are fully analyzed. See [shell analysis coverage and limits](SHELL_ANALYSIS.md)
-for the supported role-aware subset and request budgets. Stronger general
-approval context is separate work. Existing ordinary approval records retain
-the legacy scope and lifecycle; their integrity and one-use lifecycle are not
-covered by this scoped-grant change.
+for the supported role-aware subset and request budgets. Ordinary grants use the
+context-bound v2 identity and signed envelope documented above.
 
 ### Literal output and redirected writes
 

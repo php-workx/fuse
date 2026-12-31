@@ -54,7 +54,7 @@ func TestRuntimeIntegrityDeniesMediatedRequests(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := proxyAgentToDownstream(strings.NewReader(rawMCPFrame(payload)), &downstream, &agent, newInFlightRequests()); err != nil {
+			if err := proxyAgentToDownstream(context.Background(), strings.NewReader(rawMCPFrame(payload)), &downstream, &agent, newInFlightRequests()); err != nil {
 				t.Fatal(err)
 			}
 			if downstream.Len() != 0 || agent.Len() == 0 {
@@ -79,7 +79,7 @@ func TestRuntimeIntegrityRejectsMalformedMCPAndOversizedHook(t *testing.T) {
 	}
 	for _, params := range []interface{}{nil, map[string]interface{}{"name": "list_items", "arguments": "bad"}, map[string]interface{}{"name": "", "arguments": map[string]interface{}{}}} {
 		req := jsonRPCMessage{"id": 1, "method": "tools/call", "params": params}
-		allowed, response, err := interceptProxyRequest(req)
+		allowed, response, err := interceptProxyRequest(context.Background(), req)
 		if err != nil || allowed || response == nil {
 			t.Errorf("accepted malformed proxy params %#v: allowed=%v response=%v err=%v", params, allowed, response, err)
 		}
@@ -243,7 +243,7 @@ func assertProxyMode(t *testing.T, allow bool) {
 		t.Fatal(err)
 	}
 	var downstream, agent bytes.Buffer
-	if err := proxyAgentToDownstream(strings.NewReader(rawMCPFrame(payload)), &downstream, &agent, newInFlightRequests()); err != nil {
+	if err := proxyAgentToDownstream(context.Background(), strings.NewReader(rawMCPFrame(payload)), &downstream, &agent, newInFlightRequests()); err != nil {
 		t.Fatal(err)
 	}
 	if (downstream.Len() > 0) != allow {
@@ -286,7 +286,7 @@ func TestRuntimeIntegrityProtectsProxyStartupAndResources(t *testing.T) {
 	}
 	for _, params := range []map[string]interface{}{{}, {"uri": "file:///tmp/benign"}} {
 		req := jsonRPCMessage{"id": 1, "method": "resources/read", "params": params}
-		allowed, response, err := interceptProxyRequest(req)
+		allowed, response, err := interceptProxyRequest(context.Background(), req)
 		if allowed || response == nil || err != nil {
 			t.Errorf("resource allowed: %v %v %v", allowed, response, err)
 		}

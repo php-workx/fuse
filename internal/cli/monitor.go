@@ -9,7 +9,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/php-workx/fuse/internal/config"
-	"github.com/php-workx/fuse/internal/db"
 	"github.com/php-workx/fuse/internal/tui"
 )
 
@@ -53,7 +52,7 @@ func runMonitor() error {
 	}
 
 	// Read HMAC secret for approval creation from the TUI.
-	secret, secretErr := db.EnsureSecret(config.SecretPath())
+	secret, secretErr := database.EnsureApprovalSecret(config.SecretPath())
 	if secretErr != nil {
 		return fmt.Errorf("read secret: %w", secretErr)
 	}

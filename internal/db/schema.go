@@ -6,10 +6,15 @@ import (
 	"strings"
 )
 
+type schemaExecutor interface {
+	Exec(string, ...any) (sql.Result, error)
+	QueryRow(string, ...any) *sql.Row
+}
+
 // migrationStep maps a schema version to its migration function.
 type migrationStep struct {
 	fromVersion string // version that triggers this migration ("" for initial)
-	apply       func(*sql.DB) error
+	apply       func(schemaExecutor) error
 	toVersion   string // version after successful migration
 }
 
@@ -22,6 +27,7 @@ var migrationSteps = []migrationStep{
 	{"4", applyV5, "5"},
 	{"5", applyV6, "6"},
 	{"6", applyV7, "7"},
+	{"7", applyV8, "8"},
 }
 
 func currentSchemaVersion() string {
@@ -33,18 +39,25 @@ func currentSchemaVersion() string {
 
 // migrate creates or updates the database schema.
 func migrate(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin schema migration: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := migrateSchema(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func migrateSchema(db schemaExecutor) error {
 	if err := ensureSchemaMeta(db); err != nil {
 		return fmt.Errorf("bootstrap schema_meta: %w", err)
 	}
-
 	version, err := readSchemaVersion(db)
 	if err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	if version == currentSchemaVersion() {
-		return nil
-	}
-
 	for version != currentSchemaVersion() {
 		applied := false
 		for _, step := range migrationSteps {
@@ -66,7 +79,7 @@ func migrate(db *sql.DB) error {
 }
 
 // ensureSchemaMeta creates the schema_meta table if it doesn't exist.
-func ensureSchemaMeta(db *sql.DB) error {
+func ensureSchemaMeta(db schemaExecutor) error {
 	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS schema_meta (
 			key   TEXT PRIMARY KEY,
@@ -77,7 +90,7 @@ func ensureSchemaMeta(db *sql.DB) error {
 }
 
 // readSchemaVersion returns the current schema version, or "" if unset.
-func readSchemaVersion(db *sql.DB) (string, error) {
+func readSchemaVersion(db schemaExecutor) (string, error) {
 	var version string
 	row := db.QueryRow(`SELECT value FROM schema_meta WHERE key = 'version'`)
 	if err := row.Scan(&version); err != nil && err != sql.ErrNoRows {
@@ -86,7 +99,7 @@ func readSchemaVersion(db *sql.DB) (string, error) {
 	return version, nil
 }
 
-func applyV1(db *sql.DB) error {
+func applyV1(db schemaExecutor) error {
 	stmts := []string{
 		// Approval records.
 		`CREATE TABLE IF NOT EXISTS approvals (
@@ -129,7 +142,7 @@ func applyV1(db *sql.DB) error {
 	return nil
 }
 
-func applyV2(db *sql.DB) error {
+func applyV2(db schemaExecutor) error {
 	stmts := []string{
 		`ALTER TABLE approvals ADD COLUMN consumed INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE approvals ADD COLUMN source TEXT NOT NULL DEFAULT 'shell'`,
@@ -155,7 +168,7 @@ func applyV2(db *sql.DB) error {
 	return nil
 }
 
-func applyV3(db *sql.DB) error {
+func applyV3(db schemaExecutor) error {
 	stmts := []string{
 		`CREATE INDEX IF NOT EXISTS idx_events_ts ON events(timestamp)`,
 		`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '3')`,
@@ -169,7 +182,7 @@ func applyV3(db *sql.DB) error {
 	return nil
 }
 
-func applyV4(db *sql.DB) error {
+func applyV4(db schemaExecutor) error {
 	stmts := []string{
 		`ALTER TABLE events ADD COLUMN cwd TEXT`,
 		`ALTER TABLE events ADD COLUMN workspace_root TEXT`,
@@ -184,7 +197,7 @@ func applyV4(db *sql.DB) error {
 	return nil
 }
 
-func applyV5(db *sql.DB) error {
+func applyV5(db schemaExecutor) error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS pending_requests (
 			id             TEXT PRIMARY KEY,
@@ -210,7 +223,7 @@ func applyV5(db *sql.DB) error {
 }
 
 // applyV6 adds LLM judge columns to the events table.
-func applyV6(db *sql.DB) error {
+func applyV6(db schemaExecutor) error {
 	stmts := []string{
 		`ALTER TABLE events ADD COLUMN judge_decision TEXT DEFAULT ''`,
 		`ALTER TABLE events ADD COLUMN judge_confidence REAL DEFAULT 0`,
@@ -230,7 +243,7 @@ func applyV6(db *sql.DB) error {
 	return nil
 }
 
-func applyV7(db *sql.DB) error {
+func applyV7(db schemaExecutor) error {
 	stmts := []string{
 		`ALTER TABLE events ADD COLUMN structural_decision TEXT DEFAULT ''`,
 		`ALTER TABLE events ADD COLUMN profile TEXT DEFAULT ''`,
@@ -251,4 +264,23 @@ func isDuplicateColumnError(err error) bool {
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "duplicate column name")
+}
+
+// applyV8 invalidates legacy grants without deleting their history.
+func applyV8(db schemaExecutor) error {
+	for _, stmt := range []string{
+		`ALTER TABLE approvals ADD COLUMN signature_version INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE approvals ADD COLUMN pending_id TEXT NOT NULL DEFAULT ''`,
+		`DELETE FROM pending_requests`,
+		`ALTER TABLE pending_requests ADD COLUMN action_kind TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE pending_requests ADD COLUMN authorization_version INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE pending_requests ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE pending_requests ADD COLUMN hmac TEXT NOT NULL DEFAULT ''`,
+		`UPDATE schema_meta SET value = '8' WHERE key = 'version'`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return nil
 }

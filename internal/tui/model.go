@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/php-workx/fuse/internal/approve"
 	"github.com/php-workx/fuse/internal/db"
 )
 
@@ -57,6 +58,9 @@ func (m Model) Init() tea.Cmd {
 	cleanupCmd := func() tea.Msg {
 		// Clean up stale pending requests (>30 min) from crashed hooks.
 		_, _ = database.CleanupStalePendingRequests(30 * time.Minute)
+		if mgr, err := approve.NewManager(database, m.secret); err == nil {
+			_, _ = mgr.CleanupExpiredPendingRequests()
+		}
 		return cleanupMsg{}
 	}
 	return tea.Batch(tickCmd(m.activeView), cleanupCmd)
@@ -126,6 +130,9 @@ func (m Model) handleData(msg dataMsg) (tea.Model, tea.Cmd) {
 	m.fetching = false
 	if msg.err != nil {
 		m.lastErr = msg.err
+		if msg.view == viewApprovals {
+			m.approvals.SetPending(nil)
+		}
 	} else {
 		m.lastErr = nil
 		switch msg.view {
@@ -136,7 +143,12 @@ func (m Model) handleData(msg dataMsg) (tea.Model, tea.Cmd) {
 			m.stats.SetJudgeSummary(msg.judgeSummary)
 		case viewApprovals:
 			m.approvals.SetData(msg.approvals)
-			m.approvals.SetPending(msg.pending)
+			if msg.pendingErr != nil {
+				m.lastErr = msg.pendingErr
+				m.approvals.SetPending(nil)
+			} else {
+				m.approvals.SetPending(msg.pending)
+			}
 		default:
 		}
 	}
@@ -295,6 +307,7 @@ type dataMsg struct {
 	approvals    []db.Approval
 	pending      []db.PendingRequest
 	err          error
+	pendingErr   error
 }
 
 func (m Model) fetchData() tea.Cmd {
@@ -313,9 +326,14 @@ func (m Model) fetchData() tea.Cmd {
 			msg.judgeSummary, _ = database.SummarizeJudgeAccuracy()
 		case viewApprovals:
 			msg.approvals, msg.err = database.ListApprovals(50)
-			// Fetch pending requests independently — a transient pending error
-			// should not block the approval history update.
-			msg.pending, _ = database.ListPendingRequests()
+			if msg.err == nil {
+				mgr, err := approve.NewManager(database, m.secret)
+				if err != nil {
+					msg.pendingErr = err
+				} else {
+					msg.pending, msg.pendingErr = mgr.CurrentPendingRequests()
+				}
+			}
 		default:
 		}
 		return msg

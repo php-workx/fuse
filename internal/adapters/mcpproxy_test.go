@@ -3,6 +3,8 @@ package adapters
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -24,7 +26,7 @@ func TestProxyAgentToDownstream_OversizeRequestReturnsJSONRPCError(t *testing.T)
 	var agent bytes.Buffer
 	input := oversizedMCPFrame(maxMCPFrameBytes + 1)
 
-	err := proxyAgentToDownstream(strings.NewReader(input), &downstream, &agent, newInFlightRequests())
+	err := proxyAgentToDownstream(context.Background(), strings.NewReader(input), &downstream, &agent, newInFlightRequests())
 	if err != nil {
 		t.Fatalf("proxyAgentToDownstream returned error: %v", err)
 	}
@@ -65,7 +67,7 @@ func TestProxyAgentToDownstream_OversizeHeaderWithoutBodyDoesNotHang(t *testing.
 
 	done := make(chan error, 1)
 	go func() {
-		done <- proxyAgentToDownstream(pr, &downstream, &agent, newInFlightRequests())
+		done <- proxyAgentToDownstream(context.Background(), pr, &downstream, &agent, newInFlightRequests())
 	}()
 
 	if _, err := fmt.Fprintf(pw, "Content-Length: %d\r\n\r\n", maxMCPFrameBytes+1024); err != nil {
@@ -107,7 +109,7 @@ func TestProxyAgentToDownstream_MalformedPayloadReturnsParseError(t *testing.T) 
 	var agent bytes.Buffer
 
 	input := rawMCPFrame([]byte(`{"jsonrpc":"2.0","id":1,"method":`))
-	err := proxyAgentToDownstream(strings.NewReader(input), &downstream, &agent, newInFlightRequests())
+	err := proxyAgentToDownstream(context.Background(), strings.NewReader(input), &downstream, &agent, newInFlightRequests())
 	if err != nil {
 		t.Fatalf("proxyAgentToDownstream returned error: %v", err)
 	}
@@ -128,7 +130,7 @@ func TestProxyAgentToDownstream_MalformedPayloadReturnsParseError(t *testing.T) 
 	if errObj == nil {
 		t.Fatalf("expected JSON-RPC error response, got %#v", msg)
 	}
-	if code, _ := errObj["code"].(float64); code != -32700 {
+	if testJSONNumber(errObj["code"]) != -32700 {
 		t.Fatalf("expected JSON-RPC parse error code -32700, got %#v", errObj["code"])
 	}
 	if downstream.Len() != 0 {
@@ -210,7 +212,7 @@ func TestProxyAgentToDownstream_SensitiveResourceReadBlocked(t *testing.T) {
 	request := `{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"~/.fuse/state/fuse.db"}}`
 	input := rawMCPFrame([]byte(request))
 
-	err := proxyAgentToDownstream(strings.NewReader(input), &downstream, &agent, newInFlightRequests())
+	err := proxyAgentToDownstream(context.Background(), strings.NewReader(input), &downstream, &agent, newInFlightRequests())
 	if err != nil {
 		t.Fatalf("proxyAgentToDownstream returned error: %v", err)
 	}
@@ -244,7 +246,7 @@ func TestProxyAgentToDownstream_NonSensitiveResourceForwarded(t *testing.T) {
 	request := `{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"/tmp/public.txt"}}`
 	input := rawMCPFrame([]byte(request))
 
-	err := proxyAgentToDownstream(strings.NewReader(input), &downstream, &agent, newInFlightRequests())
+	err := proxyAgentToDownstream(context.Background(), strings.NewReader(input), &downstream, &agent, newInFlightRequests())
 	if err != nil {
 		t.Fatalf("proxyAgentToDownstream returned error: %v", err)
 	}
@@ -322,7 +324,7 @@ rules:
 		},
 	}
 
-	forward, response, err := interceptToolCall(msg, false)
+	forward, response, err := interceptToolCall(context.Background(), msg, false)
 	if err != nil {
 		t.Fatalf("interceptToolCall: %v", err)
 	}
@@ -405,7 +407,7 @@ func TestHandleAgentMethod_DropsBlockedNotificationWithoutResponse(t *testing.T)
 		},
 	}
 
-	forward, err := handleAgentMethod(msg, &agent, requests)
+	forward, err := handleAgentMethod(context.Background(), msg, &agent, requests)
 	if err != nil {
 		t.Fatalf("handleAgentMethod returned error: %v", err)
 	}
@@ -450,5 +452,33 @@ func setDefaultLoggerForTest(dst io.Writer) func() {
 	slog.SetDefault(logger)
 	return func() {
 		slog.SetDefault(orig)
+	}
+}
+
+func testJSONNumber(v any) float64 {
+	switch n := v.(type) {
+	case json.Number:
+		f, err := n.Float64()
+		if err != nil {
+			panic(err)
+		}
+		return f
+	case float64:
+		return n
+	default:
+		panic(fmt.Sprintf("test expected JSON number, got %T", v))
+	}
+}
+
+func TestProxyPendingCancellationBeforeProcessing(t *testing.T) {
+	pending := &proxyPendingCall{}
+	if !pending.cancelBeforeForward() || !pending.done() {
+		t.Fatal("queued cancellation was lost")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	pending.bindCancel(cancel)
+	defer pending.finish()
+	if ctx.Err() == nil || pending.claimForward(ctx) {
+		t.Fatal("cancelled queued frame was eligible for forwarding")
 	}
 }

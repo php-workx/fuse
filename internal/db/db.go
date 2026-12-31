@@ -2,13 +2,16 @@
 package db
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"sync/atomic"
+	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 // cleanupCycleCount tracks how many cleanup cycles have been performed.
@@ -42,7 +45,7 @@ func OpenDB(path string) (*DB, error) {
 
 	// Use DSN pragmas so every pooled connection inherits them,
 	// then pin to a single connection for SQLite safety.
-	dsn := path + "?_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)"
+	dsn := path + "?_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
@@ -50,24 +53,10 @@ func OpenDB(path string) (*DB, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
-	// Enable WAL mode. Check first to avoid contention when multiple
-	// instances open the same database. Read back the result because
-	// SQLite returns the previous mode silently on failure.
-	var currentMode string
-	if err := db.QueryRow("PRAGMA journal_mode").Scan(&currentMode); err != nil {
+	// Concurrent first opens may race to transition SQLite into WAL mode.
+	if err := ensureWAL(db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("query journal mode: %w", err)
-	}
-	if !strings.EqualFold(currentMode, "wal") {
-		var enabledMode string
-		if err := db.QueryRow("PRAGMA journal_mode=WAL").Scan(&enabledMode); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("enable WAL mode: %w", err)
-		}
-		if !strings.EqualFold(enabledMode, "wal") {
-			_ = db.Close()
-			return nil, fmt.Errorf("enable WAL mode: sqlite kept journal_mode=%s", enabledMode)
-		}
+		return nil, err
 	}
 
 	// Run schema migrations.
@@ -118,4 +107,44 @@ func parentDir(path string) string {
 		}
 	}
 	return ""
+}
+
+func ensureWAL(database *sql.DB) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for {
+		var current string
+		err := database.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&current)
+		if err == nil {
+			if strings.EqualFold(current, "wal") {
+				return nil
+			}
+			var enabled string
+			err = database.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&enabled)
+			if err == nil {
+				if strings.EqualFold(enabled, "wal") {
+					return nil
+				}
+				return fmt.Errorf("enable WAL mode: sqlite kept journal_mode=%s", enabled)
+			}
+		}
+		if !sqliteBusy(err) {
+			return fmt.Errorf("enable WAL mode: %w", err)
+		}
+		// Another connection may already have established WAL; reread before retry.
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("enable WAL mode: %w", ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+func sqliteBusy(err error) bool {
+	var sqliteErr *sqlite.Error
+	if !errors.As(err, &sqliteErr) {
+		return false
+	}
+	code := sqliteErr.Code() & 0xff
+	return code == 5 || code == 6 // SQLITE_BUSY / SQLITE_LOCKED, including extended codes.
 }

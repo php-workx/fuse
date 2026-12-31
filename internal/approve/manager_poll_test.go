@@ -2,10 +2,8 @@ package approve
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
@@ -236,39 +234,36 @@ func TestRequestApproval_CancelledContextNeverHangs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListPendingRequests: %v", err)
 	}
-	if len(pending) != 20 {
-		t.Fatalf("cancelled requests must remain visible for retry; got %d pending requests", len(pending))
+	if len(pending) != 0 {
+		t.Fatalf("cancelled requests must not leave actionable stale prompts; got %d pending requests", len(pending))
 	}
 }
 
-// A cancelled prompt must not discard a DB decision already consumed by its poller.
-func TestCancelledApprovalDeliversConsumedPollResult(t *testing.T) {
+// A cancelled pending request must not activate a monitor response.
+func TestCancelledApprovalDoesNotActivatePollResponse(t *testing.T) {
 	database := openTestDB(t)
 	mgr, err := NewManager(database, testSecret())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := range 20 {
-		key := fmt.Sprintf("cancelled-consumed-%d", i)
-		if err := mgr.CreateApproval(key, "APPROVAL", "once", "sess"); err != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		req := testReq(fmt.Sprintf("cancelled-consumed-%d", i), "echo harmless", "reason", "sess")
+		pending, err := mgr.QueueApprovalRequest(ctx, req)
+		if err != nil {
 			t.Fatal(err)
 		}
-		decision, err := mgr.ConsumeApproval(key, "sess")
-		if err != nil || decision != core.DecisionApproval {
-			t.Fatalf("consume approval: %q, %v", decision, err)
+		if err = mgr.CreatePendingApproval(pending, "APPROVAL", "forever"); err != nil {
+			t.Fatal(err)
 		}
-		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		ch := make(chan approvalResult, 2)
-		sendApprovalResult(ctx, ch, approvalResult{decision: decision, fromPoll: true})
-		var workers sync.WaitGroup
-		deleted := false
-		got, err := mgr.handlePromptError(ctx, cancel, ch, func() { deleted = true }, &workers, errors.New("no TTY"))
-		if err != nil || got != core.DecisionApproval || !deleted {
-			t.Fatalf("consumed approval discarded: %q, err=%v, cleaned=%v", got, err, deleted)
+		got, err := mgr.completeApproval(ctx, req, pending.ID, approvalResult{decision: core.DecisionApproval, fromPoll: true}, nil)
+		if got != core.DecisionBlocked || err == nil {
+			t.Fatalf("cancelled request accepted: %s %v", got, err)
 		}
-		if again, err := mgr.ConsumeApproval(key, "sess"); err != nil || again != "" {
-			t.Fatalf("once approval reused: %q, %v", again, err)
+		mgr.retirePending(pending.ID)
+		if again, err := mgr.ConsumeApproval(req.DecisionKey, req.SessionID); err != nil || again != "" {
+			t.Fatalf("cancelled pending response became reusable: %s %v", again, err)
 		}
 	}
 }

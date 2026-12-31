@@ -140,3 +140,40 @@ func TestWithDecision_DeepCopiesSlices(t *testing.T) {
 		t.Errorf("DryRunMatches aliased: original[0].RuleID = %q", original.DryRunMatches[0].RuleID)
 	}
 }
+
+func TestAuthorizationKeyV2DomainAndBoundaries(t *testing.T) {
+	secret := []byte("01234567890123456789012345678901")
+	a := AuthorizationKeyV2(secret, false, "shell", "abc", "d")
+	b := AuthorizationKeyV2(secret, false, "shell", "ab", "cd")
+	c := AuthorizationKeyV2(secret, false, "mcp_tool", "abc", "d")
+	once := AuthorizationKeyV2(secret, true, "shell", "abc", "d")
+	if a == b || a == c || a == once || !IsScopedApprovalKey(once) || IsScopedApprovalKey(a) {
+		t.Fatal("authorization domain or boundaries aliased")
+	}
+	if a != AuthorizationKeyV2(secret, false, "shell", "abc", "d") {
+		t.Fatal("authorization not deterministic")
+	}
+}
+
+func TestAuthorizationKeyV2SecretIsolation(t *testing.T) {
+	first := []byte("01234567890123456789012345678901")
+	second := []byte("11234567890123456789012345678901")
+	if AuthorizationKeyV2(first, false, "same") == AuthorizationKeyV2(second, false, "same") {
+		t.Fatal("authorization keys not bound to signing secret")
+	}
+	if AuthorizationKeyV2(nil, false, "same") != "" {
+		t.Fatal("missing secret permitted authorization identity")
+	}
+}
+
+func TestAuthorizationAndDiagnosticDigestKnownVectors(t *testing.T) {
+	secret := []byte("01234567890123456789012345678901")
+	const wantAuth = "auth:v2:6ceb9fdde1d765468f12dccdea927c5c44baaf5cf452a2d1cdbecbde4cf6a05b"
+	const wantDiagnostic = "79dce3d749b9c00c37e4b749af84acc4163e5a1dd0240efa187adc21b3d09149"
+	if got := AuthorizationKeyV2(secret, false, "shell", "abc", "d"); got != wantAuth {
+		t.Errorf("authorization digest changed: %q", got)
+	}
+	if got := ComputeDecisionKey("abc", "d"); got != wantDiagnostic {
+		t.Errorf("diagnostic digest changed: %q", got)
+	}
+}

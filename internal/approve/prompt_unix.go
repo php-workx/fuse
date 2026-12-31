@@ -151,7 +151,10 @@ func readApprovalDecision(ctx context.Context, tty *os.File, deadline time.Time,
 			fmt.Fprintf(tty, "    [o] once  |  [c] command  |  [s] session  |  [f] forever\n")
 			fmt.Fprintf(tty, "  > ")
 
-			scopeResult, denied := readScope(ctx, tty, deadline, sigCh)
+			scopeResult, denied, scopeErr := readScope(ctx, tty, deadline, sigCh)
+			if scopeErr != nil {
+				return false, "", scopeErr
+			}
 			if denied {
 				return false, "", nil
 			}
@@ -184,22 +187,22 @@ func openTTY(nonInteractive bool) (*os.File, error) {
 
 // readScope reads the scope selection from the user.
 // Returns the scope string and whether the user denied.
-func readScope(ctx context.Context, tty *os.File, deadline time.Time, sigCh <-chan os.Signal) (string, bool) {
+func readScope(ctx context.Context, tty *os.File, deadline time.Time, sigCh <-chan os.Signal) (string, bool, error) {
 	buf := make([]byte, 1)
 	for {
 		select {
 		case <-ctx.Done():
 			fmt.Fprintf(tty, "\n  Denied (shutdown).\n\n")
-			return "", true
+			return "", true, ctx.Err()
 		case <-sigCh:
 			fmt.Fprintf(tty, "\n  Denied (signal received).\n\n")
-			return "", true
+			return "", true, fmt.Errorf("approval interrupted by signal")
 		default:
 		}
 
 		if time.Now().After(deadline) {
 			fmt.Fprintf(tty, "\n  Denied (timeout).\n\n")
-			return "", true
+			return "", true, errPromptTimeout
 		}
 
 		n, err := tty.Read(buf)
@@ -208,7 +211,7 @@ func readScope(ctx context.Context, tty *os.File, deadline time.Time, sigCh <-ch
 				continue // interrupted by signal — retry
 			}
 			slog.Debug("tty read failed while selecting approval scope", "error", err)
-			return "", true // tty error — deny
+			return "", true, fmt.Errorf("tty read: %w", err)
 		}
 		if n == 0 {
 			continue
@@ -219,18 +222,18 @@ func readScope(ctx context.Context, tty *os.File, deadline time.Time, sigCh <-ch
 		// Ctrl-C.
 		if ch == 3 {
 			fmt.Fprintf(tty, "\n  Denied (Ctrl-C).\n\n")
-			return "", true
+			return "", true, nil
 		}
 
 		switch ch {
 		case 'o', 'O':
-			return "once", false
+			return "once", false, nil
 		case 'c', 'C':
-			return "command", false
+			return "command", false, nil
 		case 's', 'S':
-			return "session", false
+			return "session", false, nil
 		case 'f', 'F':
-			return "forever", false
+			return "forever", false, nil
 		default:
 			fmt.Fprintf(tty, "\r  Scope: [o]nce [c]ommand [s]ession [f]orever  > ")
 		}
@@ -247,7 +250,7 @@ func renderPrompt(tty *os.File, command, reason string) {
 	fmt.Fprintf(tty, "  \033[1;33m--- fuse: approval required ---\033[0m\n")
 	fmt.Fprintf(tty, "\n")
 	fmt.Fprintf(tty, "  \033[1mAgent requested:\033[0m %s\n", sanitizePrompt(command))
-	fmt.Fprintf(tty, "  \033[1mCwd:\033[0m            %s\n", sanitizePrompt(cwd))
+	fmt.Fprintf(tty, "  \033[1mFuse process cwd:\033[0m            %s\n", sanitizePrompt(cwd))
 	fmt.Fprintf(tty, "  \033[1mRisk:\033[0m           APPROVAL\n")
 	if reason != "" {
 		fmt.Fprintf(tty, "  \033[1mReason:\033[0m         %s\n", sanitizePrompt(reason))

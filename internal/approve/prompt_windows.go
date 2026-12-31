@@ -333,7 +333,7 @@ func writePrompt(w *os.File, command, reason string, ps promptStrings) {
 	fmt.Fprintf(w, "%s\n", ps.header)
 	fmt.Fprintf(w, "\n")
 	fmt.Fprintf(w, "  %s %s\n", ps.bold("Agent requested:"), sanitizePrompt(command))
-	fmt.Fprintf(w, "  %s %s\n", ps.bold("Cwd:           "), sanitizePrompt(cwd))
+	fmt.Fprintf(w, "  %s %s\n", ps.bold("Fuse process cwd:           "), sanitizePrompt(cwd))
 	fmt.Fprintf(w, "  %s APPROVAL\n", ps.bold("Risk:          "))
 	if reason != "" {
 		fmt.Fprintf(w, "  %s %s\n", ps.bold("Reason:        "), sanitizePrompt(reason))

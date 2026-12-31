@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- Bind grants to exact operation, resolved execution context, validated policy and
+  MCP server identity; verify the complete signed approval inside the atomic
+  authorization transaction and revalidate before mediated execution or forwarding.
+- Upgrade approval storage to schema v8. Legacy approvals are retained as stale
+  history and require reapproval; stale pending requests no longer authorize retry.
+
 ## [0.1.3] - 2026-12-31
 
 ### Changed

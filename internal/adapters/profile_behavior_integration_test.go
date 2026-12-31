@@ -579,7 +579,7 @@ func startPendingApprovalGrant(t *testing.T, source, sessionID, commandSubstring
 							resultCh <- approvalGrantResult{err: mgrErr}
 							return
 						}
-						createErr := mgr.CreateApproval(req.DecisionKey, string(core.DecisionApproval), "once", sessionID)
+						createErr := mgr.CreatePendingApproval(req, string(core.DecisionApproval), "once")
 						_ = database.Close()
 						if createErr != nil {
 							resultCh <- approvalGrantResult{err: createErr}

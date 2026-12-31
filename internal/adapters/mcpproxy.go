@@ -3,12 +3,14 @@ package adapters
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -89,6 +91,13 @@ func RunMCPProxy(downstreamName string, stdin io.Reader, stdout, stderr io.Write
 	configureProxyChild(cmd)
 	shutdown, stopSignals := proxySignalContext()
 	defer stopSignals()
+	proxyCtx, cancelProxy := context.WithCancel(shutdown)
+	defer cancelProxy()
+	signer := loadAuthorizationSigner(mode != config.ModeDisabled)
+	identity := proxyAuthorization{name: downstreamName, digest: proxyConfigDigest(signer.secret, proxyCfg), secret: signer.secret}
+	if signer.persistent {
+		identity.execution = proxyExecutionDigest(signer.secret, cmd)
+	}
 
 	downstreamIn, err := cmd.StdinPipe()
 	if err != nil {
@@ -113,13 +122,32 @@ func RunMCPProxy(downstreamName string, stdin io.Reader, stdout, stderr io.Write
 
 	requests := newInFlightRequests()
 	agentWriter := &lockedWriter{w: stdout}
-	errCh := make(chan error, 2)
-
+	errCh := make(chan error, 3)
+	frames := make(chan proxyFrame, 16)
+	if reader, ok := stdin.(io.ReadCloser); ok {
+		defer func() { _ = reader.Close() }()
+	}
 	go func() {
-		proxyErr := proxyAgentToDownstream(stdin, downstreamIn, agentWriter, requests)
+		if readErr := readProxyFrames(proxyCtx, stdin, frames, cancelProxy, agentWriter); readErr != nil {
+			errCh <- readErr
+		}
+	}()
+	go func() {
+		proxyErr := proxyAgentFrames(proxyCtx, func() proxyFrame {
+			select {
+			case frame, ok := <-frames:
+				if !ok {
+					return proxyFrame{err: io.EOF}
+				}
+				return frame
+			case <-proxyCtx.Done():
+				return proxyFrame{err: proxyCtx.Err()}
+			}
+		}, downstreamIn, agentWriter, requests, identity)
 		_ = downstreamIn.Close()
 		errCh <- proxyErr
 	}()
+
 	go func() {
 		errCh <- proxyDownstreamToAgent(downstreamOut, agentWriter, requests)
 	}()
@@ -129,38 +157,238 @@ func RunMCPProxy(downstreamName string, stdin io.Reader, stdout, stderr io.Write
 	case <-shutdown.Done():
 		return nil
 	}
-	if errors.Is(err, io.EOF) {
+	if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
 		return nil
 	}
 	return err
 }
 
-func proxyAgentToDownstream(stdin io.Reader, downstream, agent io.Writer, requests *inFlightRequests) error {
+func proxyAgentToDownstream(
+	ctx context.Context, stdin io.Reader, downstream, agent io.Writer, requests *inFlightRequests, identities ...proxyAuthorization,
+) error {
 	reader := bufio.NewReader(stdin)
+	next := func() proxyFrame { payload, err := readMCPFrame(reader); return proxyFrame{payload: payload, err: err} }
+	return proxyAgentFrames(ctx, next, downstream, agent, requests, selectedProxy(identities))
+}
+
+type proxyFrame struct {
+	payload []byte
+	err     error
+	call    *proxyPendingCall
+}
+
+type proxyPendingCall struct {
+	mu        sync.Mutex
+	cancel    context.CancelFunc
+	cancelled bool
+	forwarded bool
+	finished  bool
+}
+
+func (p *proxyPendingCall) bindCancel(cancel context.CancelFunc) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.cancel = cancel
+	if p.cancelled {
+		cancel()
+	}
+}
+
+func (p *proxyPendingCall) finish() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.finished = true
+	p.cancel()
+}
+
+func (p *proxyPendingCall) done() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cancelled || p.finished
+}
+
+func (p *proxyPendingCall) cancelBeforeForward() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.forwarded {
+		return false
+	}
+	p.cancelled = true
+	if p.cancel != nil {
+		p.cancel()
+	}
+	return true
+}
+
+func (p *proxyPendingCall) claimForward(ctx context.Context) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cancelled || ctx.Err() != nil {
+		return false
+	}
+	p.forwarded = true
+	return true
+}
+
+// Read ahead while approval is pending so EOF and cancellation notifications
+// revoke permission to forward, without reordering ordinary frames.
+func readProxyFrames(ctx context.Context, input io.Reader, frames chan<- proxyFrame, cancel context.CancelFunc, agent io.Writer) error {
+	defer close(frames)
+	reader := bufio.NewReader(input)
+	calls := make(map[string]*proxyPendingCall)
 	for {
 		payload, err := readMCPFrame(reader)
 		if err != nil {
-			return handleAgentFrameError(err, agent)
+			return finishProxyRead(ctx, frames, cancel, err)
 		}
-
-		msg, err := decodeJSONRPC(payload)
-		if err != nil {
-			if writeErr := sendAgentError(agent, -32700, fmt.Sprintf("invalid JSON-RPC request: %v", err)); writeErr != nil {
-				return writeErr
+		frame := proxyFrame{payload: payload}
+		msg, parseErr := decodeJSONRPC(payload)
+		if parseErr == nil {
+			skip, trackErr := trackProxyFrame(msg, &frame, calls, agent)
+			if trackErr != nil {
+				cancel()
+				return trackErr
 			}
-			continue
+			if skip {
+				continue
+			}
 		}
-
-		if forwarded, err := handleAgentMethod(msg, agent, requests); err != nil {
-			return err
-		} else if !forwarded {
-			continue
+		select {
+		case frames <- frame:
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+			// Reject only answerable requests at the bounded queue limit. Never
+			// silently drop a protocol response or unanswerable notification.
+			if err := rejectOverloadedFrame(msg, frame.call, calls, agent); err != nil {
+				cancel()
+				return err
+			}
 		}
+	}
+}
 
-		if err := writeMCPFrame(downstream, payload); err != nil {
+func finishProxyRead(ctx context.Context, frames chan<- proxyFrame, cancel context.CancelFunc, err error) error {
+	var tooLarge *mcpFrameTooLargeError
+	if !errors.As(err, &tooLarge) {
+		cancel()
+		return err
+	}
+	// Preserve the established oversized-frame protocol response.
+	select {
+	case frames <- proxyFrame{err: err}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		cancel()
+		return err
+	}
+}
+
+func trackProxyFrame(msg jsonRPCMessage, frame *proxyFrame, calls map[string]*proxyPendingCall, agent io.Writer) (bool, error) {
+	method, _ := msg["method"].(string)
+	switch method {
+	case "tools/call":
+		for id, call := range calls {
+			if call.done() {
+				delete(calls, id)
+			}
+		}
+		id := jsonRPCIDKey(msg["id"])
+		if id != "" {
+			if _, exists := calls[id]; exists {
+				return false, fmt.Errorf("duplicate in-flight MCP request ID")
+			}
+			frame.call = &proxyPendingCall{}
+			calls[id] = frame.call
+		}
+	case "notifications/cancelled":
+		params, _ := msg["params"].(map[string]interface{})
+		if _, hasID := msg["id"]; hasID || msg["jsonrpc"] != "2.0" || !validMCPRequestID(params["requestId"]) {
+			return true, writeProxyError(agent, msg["id"], -32600, "invalid MCP cancellation notification")
+		}
+		if call := calls[jsonRPCIDKey(params["requestId"])]; call != nil && call.cancelBeforeForward() {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func validMCPRequestID(id any) bool {
+	switch id.(type) {
+	case string, json.Number:
+		return true
+	default:
+		return false
+	}
+}
+
+func rejectOverloadedFrame(msg jsonRPCMessage, rejected *proxyPendingCall, calls map[string]*proxyPendingCall, agent io.Writer) error {
+	method, _ := msg["method"].(string)
+	if msg["jsonrpc"] != "2.0" || method == "" || !validMCPRequestID(msg["id"]) {
+		return fmt.Errorf("MCP pending frame queue limit exceeded for unanswerable frame")
+	}
+	// The request will not enter the processor; release its registration so
+	// a later retry is possible. JSON-RPC replies are correlated by ID.
+	id := jsonRPCIDKey(msg["id"])
+	if existing := calls[id]; existing != nil && existing != rejected {
+		return fmt.Errorf("duplicate in-flight MCP request ID")
+	}
+	if rejected != nil {
+		delete(calls, id)
+	}
+	return writeProxyError(agent, msg["id"], -32000, "MCP pending frame queue limit exceeded; retry after pending calls complete")
+}
+
+func writeProxyError(agent io.Writer, id any, code int, message string) error {
+	data, err := encodeJSONRPC(jsonRPCErrorResponse(id, code, message))
+	if err != nil {
+		return err
+	}
+	return writeMCPFrame(agent, data)
+}
+
+func proxyAgentFrames(ctx context.Context, next func() proxyFrame, downstream, agent io.Writer, requests *inFlightRequests, identity proxyAuthorization) error {
+	for {
+		frame := next()
+		if frame.err != nil {
+			return handleAgentFrameError(frame.err, agent)
+		}
+		if err := processAgentFrame(ctx, frame, downstream, agent, requests, identity); err != nil {
 			return err
 		}
 	}
+}
+
+func processAgentFrame(ctx context.Context, frame proxyFrame, downstream, agent io.Writer, requests *inFlightRequests, identity proxyAuthorization) error {
+	payload := frame.payload
+	if frame.call != nil {
+		callCtx, cancel := context.WithCancel(ctx)
+		frame.call.bindCancel(cancel)
+		defer frame.call.finish()
+		ctx = callCtx
+	}
+	msg, err := decodeJSONRPC(payload)
+	if err != nil {
+		return sendAgentError(agent, -32700, fmt.Sprintf("invalid JSON-RPC request: %v", err))
+	}
+	forwarded, err := handleAgentMethod(ctx, msg, agent, requests, identity)
+	if err != nil || !forwarded {
+		return err
+	}
+	if frame.call != nil && !frame.call.claimForward(ctx) {
+		_, _ = requests.pop(msg["id"])
+		data, encodeErr := encodeJSONRPC(jsonRPCErrorResponse(msg["id"], -32000, "MCP request cancelled before forwarding"))
+		if encodeErr != nil {
+			return encodeErr
+		}
+		return writeMCPFrame(agent, data)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return writeMCPFrame(downstream, payload)
 }
 
 // handleAgentFrameError processes frame-level read errors from the agent side.
@@ -190,13 +418,13 @@ func sendAgentError(agent io.Writer, code int, message string) error {
 // handleAgentMethod intercepts a JSON-RPC method call from the agent. Returns
 // (true, nil) if the message should be forwarded downstream, (false, nil) if it
 // was handled (blocked/rejected), or (false, err) on failure.
-func handleAgentMethod(msg jsonRPCMessage, agent io.Writer, requests *inFlightRequests) (bool, error) {
+func handleAgentMethod(ctx context.Context, msg jsonRPCMessage, agent io.Writer, requests *inFlightRequests, identities ...proxyAuthorization) (bool, error) {
 	method, _ := msg["method"].(string)
 	if method == "" {
 		return true, nil
 	}
 
-	allowed, response, err := interceptProxyRequest(msg)
+	allowed, response, err := interceptProxyRequest(ctx, msg, selectedProxy(identities))
 	if err != nil {
 		return false, err
 	}
@@ -280,7 +508,7 @@ func processDownstreamMessage(payload []byte, requests *inFlightRequests) (bool,
 }
 
 // interceptProxyRequest applies policy before allowing a request to reach the downstream server.
-func interceptProxyRequest(msg jsonRPCMessage) (bool, jsonRPCMessage, error) {
+func interceptProxyRequest(ctx context.Context, msg jsonRPCMessage, identities ...proxyAuthorization) (bool, jsonRPCMessage, error) {
 	mode, modeErr := runtimepolicy.LoadMode()
 	if modeErr != nil {
 		recordIntegrityFailure(sourceMCPProxy, "", "", modeErr)
@@ -293,7 +521,7 @@ func interceptProxyRequest(msg jsonRPCMessage) (bool, jsonRPCMessage, error) {
 	method, _ := msg["method"].(string)
 	switch method {
 	case "tools/call":
-		return interceptToolCall(msg, mode == config.ModeDryRun)
+		return interceptToolCall(ctx, msg, mode == config.ModeDryRun, selectedProxy(identities))
 	case "resources/read", "resources/subscribe":
 		params, _ := msg["params"].(map[string]interface{})
 		uri, _ := params["uri"].(string)
@@ -314,7 +542,8 @@ func interceptProxyRequest(msg jsonRPCMessage) (bool, jsonRPCMessage, error) {
 }
 
 // interceptToolCall classifies the request and gates approval-required tool calls.
-func interceptToolCall(msg jsonRPCMessage, dryRun bool) (bool, jsonRPCMessage, error) {
+func interceptToolCall(ctx context.Context, msg jsonRPCMessage, dryRun bool, identities ...proxyAuthorization) (bool, jsonRPCMessage, error) {
+	identity := selectedProxy(identities)
 	params, ok := msg["params"].(map[string]interface{})
 	name, _ := params["name"].(string)
 	if !ok || strings.TrimSpace(name) == "" {
@@ -337,67 +566,101 @@ func interceptToolCall(msg jsonRPCMessage, dryRun bool) (bool, jsonRPCMessage, e
 		return true, nil, nil
 	}
 
+	authorization := mcpAuthorization(snapshot, identity.key(), name, params, result, "")
+	authorization.cwd = identity.name
 	switch result.Decision {
-	default:
-		// Safe/Caution — pass through.
+	case core.DecisionSafe, core.DecisionCaution:
 	case core.DecisionBlocked:
 		return false, jsonRPCErrorResponse(msg["id"], -32000, fmt.Sprintf("fuse blocked MCP tool %s: %s", boundForAgent(name), boundForAgent(result.Reason))), nil
 	case core.DecisionApproval:
-		// The proxy does not yet carry a stable downstream identity through this
-		// call path. Never grant incomplete analysis against a generic tool key.
-		if result.HasIncompleteAnalysis() {
-			return false, jsonRPCErrorResponse(msg["id"], -32000, "MCP argument analysis incomplete; exact approval context unavailable"), nil
+		if authorization.key == "" {
+			return false, jsonRPCErrorResponse(msg["id"], -32000, "MCP exact approval context unavailable (trusted downstream identity required)"), nil
 		}
-		approved, err := requestMCPApproval(name, arguments, result.Reason)
-		if err != nil {
-			return false, jsonRPCErrorResponse(msg["id"], -32000, err.Error()), nil
+		approved, approvalErr := requestMCPApproval(ctx, authorization, name, arguments, result.Reason)
+		if approvalErr != nil {
+			return false, jsonRPCErrorResponse(msg["id"], -32000, approvalErr.Error()), nil
 		}
 		if !approved {
 			return false, jsonRPCErrorResponse(msg["id"], -32000, fmt.Sprintf("fuse denied MCP tool %s", boundForAgent(name))), nil
 		}
+	default:
+		return false, jsonRPCErrorResponse(msg["id"], -32000, "unknown MCP decision"), nil
 	}
-
+	fresh, err := revalidateSnapshot(ctx, config.ModeEnabled)
+	if err == nil && identity.name != "" {
+		var current *config.MCPProxy
+		current, err = findMCPProxy(fresh.Config, identity.name)
+		if err == nil && proxyConfigDigest(identity.secret, current) != identity.digest {
+			err = fmt.Errorf("MCP server configuration changed; reconnect and request fresh authorization")
+		}
+	}
+	if err == nil {
+		r := classifyMCPToolCall(name, arguments, fresh.Evaluator, fresh.URLs)
+		err = verifyAuthorization(authorization, mcpAuthorization(fresh, identity.key(), name, params, r, ""), r)
+	}
+	if err != nil {
+		return false, jsonRPCErrorResponse(msg["id"], -32000, err.Error()), nil
+	}
 	return true, nil, nil
 }
 
-func requestMCPApproval(name string, arguments map[string]interface{}, reason string) (bool, error) {
+func requestMCPApproval(ctx context.Context, authorization authorizationContext, name string, arguments map[string]interface{}, reason string) (bool, error) {
 	database, secret, err := openDBAndSecret()
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = database.Close() }()
-
 	mgr, err := approve.NewManager(database, secret)
 	if err != nil {
 		return false, err
 	}
-
-	result := &core.ClassifyResult{
-		Decision:    core.DecisionApproval,
-		Reason:      reason,
-		DecisionKey: computeMCPDecisionKey(name, arguments),
-		SubResults: []core.SubCommandResult{
-			{
-				Command:  formatMCPCommand(name, arguments),
-				Decision: core.DecisionApproval,
-				Reason:   reason,
-			},
-		},
-	}
-
-	// Use a bounded context so headless sessions don't hang indefinitely.
-	proxyCtx, proxyCancel := context.WithTimeout(context.Background(), hookTimeout)
+	proxyCtx, proxyCancel := context.WithTimeout(ctx, hookTimeout)
 	defer proxyCancel()
-	decision, err := mgr.RequestApproval(proxyCtx, approve.ApprovalRequest{
-		DecisionKey: result.DecisionKey,
-		Command:     extractCommandFromResult(result),
-		Reason:      result.Reason,
-		Source:      sourceMCPProxy,
-	})
-	if err != nil {
-		return false, err
+	decision, err := mgr.RequestApproval(proxyCtx, authorization.request(formatMCPCommand(name, arguments), reason, "", sourceMCPProxy))
+	return decision == core.DecisionApproval, err
+}
+
+type proxyAuthorization struct {
+	secret    []byte
+	name      string
+	digest    string
+	execution string
+}
+
+func selectedProxy(values []proxyAuthorization) proxyAuthorization {
+	if len(values) > 0 {
+		return values[0]
 	}
-	return decision != core.DecisionBlocked, nil
+	return proxyAuthorization{}
+}
+
+func (p proxyAuthorization) key() string {
+	if p.name == "" || p.digest == "" || p.execution == "" {
+		return ""
+	}
+	return "proxy:" + p.name + ":" + p.digest + ":" + p.execution
+}
+
+func proxyConfigDigest(secret []byte, p *config.MCPProxy) string {
+	data, _ := json.Marshal(p)
+	return core.AuthorizationKeyV2(secret, false, "mcp-config", string(data))
+}
+
+func proxyExecutionDigest(secret []byte, cmd *exec.Cmd) string {
+	cwd, err := resolveExecutionCwd(cmd.Dir)
+	if err != nil {
+		return ""
+	}
+	executable, err := filepath.EvalSymlinks(cmd.Path)
+	if err != nil {
+		return ""
+	}
+	executable, err = filepath.Abs(executable)
+	if err != nil {
+		return ""
+	}
+	fields := []string{"mcp-execution", executable, cwd, environmentDigest(secret, cmd.Env)}
+	return core.AuthorizationKeyV2(secret, false, append(fields, cmd.Args...)...)
 }
 
 func isSensitiveResourceRequest(msg jsonRPCMessage) (bool, string) {
