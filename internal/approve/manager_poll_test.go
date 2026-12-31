@@ -201,6 +201,7 @@ func TestRequestApproval_DenyViaDB(t *testing.T) {
 	}
 }
 
+// TestRequestApproval_CancelledContextNeverHangs exercises cancellation before workers can notify.
 func TestRequestApproval_CancelledContextNeverHangs(t *testing.T) {
 	database := openTestDB(t)
 	mgr, err := NewManager(database, testSecret())

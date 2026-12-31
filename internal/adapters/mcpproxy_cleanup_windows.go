@@ -8,7 +8,9 @@ import (
 )
 
 // Windows configures its process tree through the job object after Start.
-func configureProxyChild(_ *exec.Cmd) {}
+func configureProxyChild(_ *exec.Cmd) {
+	// The Windows job object must be assigned after the process starts.
+}
 
 // proxyChildCleanup creates a job object for the proxy's downstream server
 // and returns a cleanup function. On Windows, this ensures the entire process

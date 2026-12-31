@@ -6,11 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-31
+
 ### Changed
 
 - Refresh direct Go dependencies within the existing Go 1.25.8 compatibility floor;
   build CI and release binaries with the supported Go 1.26 patch series.
-- Update development tools and pin GitHub Actions; add scheduled checks, automated
+- Lock the development tooling dependency graph in a separate Go module and
+  enforce it during tool installation; pin GitHub Actions and add scheduled checks, automated
   dependency-update PRs and snapshot package smoke tests.
 - Recognize quoted and unquoted shell parser diagnostics when replaying
   redacted command events.
@@ -18,6 +21,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Correct Linux package installation instructions to use versioned release assets.
+- Independently classify process substitutions attached to compound redirects.
+- Detect reordered and mixed recursive/force rm flags before the option terminator,
+  and normalize POSIX traversal in the catastrophic-target guard.
 - Ensure cancelled approval requests fail closed without hanging while waiting
   for worker notifications, retaining pending requests for TUI approval.
 - Terminate the dedicated Unix MCP downstream process group on agent EOF to
@@ -82,7 +88,8 @@ Initial public beta release.
 - Linux: linux/amd64, linux/arm64
 - Windows: not supported in v1
 
-[Unreleased]: https://github.com/php-workx/fuse/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/php-workx/fuse/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/php-workx/fuse/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/php-workx/fuse/releases/tag/v0.1.2
 [0.1.1]: https://github.com/php-workx/fuse/releases/tag/v0.1.1
 [0.1.0]: https://github.com/php-workx/fuse/releases/tag/v0.1.0

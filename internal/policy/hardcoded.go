@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -128,10 +129,7 @@ func isCatastrophicRmTarget(cmd string) bool {
 			return true
 		}
 		// Clean the path and check against catastrophic list.
-		clean := strings.TrimRight(f, "/")
-		if clean == "" {
-			clean = "/" // root
-		}
+		clean := path.Clean(f) // POSIX rm paths, including on Windows hosts
 		if catastrophicPaths[clean] {
 			return true
 		}

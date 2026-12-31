@@ -7,6 +7,7 @@ import (
 	"syscall"
 )
 
+// configureProxyChild gives the downstream its own process group before launch.
 func configureProxyChild(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }

@@ -1,11 +1,7 @@
 # fuse quality gate
 # Single source of truth for "my code is clean" — hooks and CI delegate here.
 
-# Pinned tool versions — keep in sync with CI (.github/workflows/ci.yml)
-golangci_lint_ver := "v2.16.0"
-gofumpt_ver       := "v0.12.0"
-govulncheck_ver   := "v1.11.0"
-actionlint_ver    := "v1.7.12"
+# Development tools are locked in tools/go.mod and tools/go.sum.
 
 version    := `git describe --tags --always --dirty 2>/dev/null || echo "dev"`
 commit     := `git rev-parse --short HEAD 2>/dev/null || echo "unknown"`
@@ -122,26 +118,19 @@ budgets nolint_budget="6" nosec_budget="0":
 build-check:
     go build ./...
 
-# Verify go.mod and go.sum are tidy (detect-only)
+# Verify both the runtime and development-tool modules are tidy (detect-only).
 mod-tidy-check:
-    @cp go.mod go.mod.bak
-    @if [ -f go.sum ]; then cp go.sum go.sum.bak; fi
-    @go mod tidy
-    @DIRTY=0; \
-        diff -q go.mod go.mod.bak >/dev/null 2>&1 || DIRTY=1; \
-        if [ -f go.sum.bak ]; then diff -q go.sum go.sum.bak >/dev/null 2>&1 || DIRTY=1; \
-        elif [ -f go.sum ]; then DIRTY=1; fi; \
-        mv go.mod.bak go.mod; \
-        if [ -f go.sum.bak ]; then mv go.sum.bak go.sum; elif [ -f go.sum ]; then rm go.sum; fi; \
-        if [ "$$DIRTY" = "1" ]; then echo "go.mod/go.sum not tidy — run 'go mod tidy'" && exit 1; fi
+    go mod tidy -diff
+    go -C tools mod tidy -diff
 
-# Tidy go.mod/go.sum in-place.
+# Tidy the runtime and development-tool modules in-place.
 mod-tidy:
     go mod tidy
+    go -C tools mod tidy
 
-# Run all tests with race detector
+# Run all tests with race detector and produce the verified coverage report.
 test:
-    go test -race -count=1 ./...
+    go test -race -count=1 -coverprofile=coverage.out -covermode=atomic ./...
 
 # --- SonarQube ---
 
@@ -286,13 +275,9 @@ worktree-setup:
 
 # Install development tools and git hooks
 install-dev:
-    @echo "Installing Go tools..."
-    go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{golangci_lint_ver}}
-    go install golang.org/x/vuln/cmd/govulncheck@{{govulncheck_ver}}
-    go install mvdan.cc/gofumpt@{{gofumpt_ver}}
-    go install github.com/rhysd/actionlint/cmd/actionlint@{{actionlint_ver}}
-    go install golang.org/x/tools/cmd/goimports@v0.54.0
-    go install golang.org/x/tools/cmd/deadcode@v0.54.0
+    @echo "Installing locked Go tools..."
+    go -C tools install -mod=readonly tool
+    go -C tools mod verify
     @echo "Installing git hooks..."
     @bash scripts/install-hooks.sh
     @echo "Done! Development environment ready."
@@ -314,6 +299,8 @@ clean:
 deps:
     go mod download
     go mod tidy
+    go -C tools mod download
+    go -C tools mod tidy
 
 # Build and run with arguments
 run *args: build

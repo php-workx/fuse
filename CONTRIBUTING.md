@@ -4,7 +4,7 @@
 
 Open a [bug report](https://github.com/php-workx/fuse/issues/new?template=bug_report.md) with:
 
-- Fuse version (`fuse --version` or `go version`)
+- Fuse version (`fuse version` or `go version`)
 - Operating system and architecture
 - Steps to reproduce
 - Expected vs actual behavior
@@ -34,10 +34,10 @@ just dev
 
 ### Prerequisites
 
-- Go 1.25+
+- Go 1.26+ for development tools (runtime source builds retain Go 1.25.8+)
 - [just](https://github.com/casey/just) (command runner)
-- golangci-lint v2
-- gofumpt
+- `just setup` installs the Go development tools at locked versions in
+  `tools/go.mod` and `tools/go.sum`.
 
 ## Quality Gates
 

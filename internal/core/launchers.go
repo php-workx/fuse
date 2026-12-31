@@ -10,6 +10,15 @@ import (
 // that command unless normalization extracts it, so it is added as an inner
 // command while the launcher itself stays the outer command.
 
+const (
+	launcherFlagOutput  = "--output"
+	launcherFlagCommand = "--command"
+	launcherFlagEnvFile = "--env-file"
+	launcherFlagProject = "--project"
+	launcherFlagPackage = "--package"
+	launcherFlagGroup   = "--group"
+)
+
 // launcherSpec describes how a launcher lays out its arguments.
 type launcherSpec struct {
 	subcommands        []string        // required subcommand, e.g. "exec" or "run"; empty when none
@@ -24,6 +33,7 @@ type launcherSpec struct {
 	escalate           bool            // runs the command as another user, like sudo
 }
 
+// flagSet creates a set for launcher option lookups.
 func flagSet(flags ...string) map[string]bool {
 	m := make(map[string]bool, len(flags))
 	for _, f := range flags {
@@ -39,7 +49,7 @@ var condaRunSpec = launcherSpec{
 
 var launcherSpecs = map[string]launcherSpec{
 	// Process attribute and scheduling wrappers.
-	"stdbuf": {valueFlags: flagSet("-i", "-o", "-e", "--input", "--output", "--error")},
+	"stdbuf": {valueFlags: flagSet("-i", "-o", "-e", "--input", launcherFlagOutput, "--error")},
 	"chrt": {
 		positionals:    1,
 		valueFlags:     flagSet("-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"),
@@ -47,7 +57,7 @@ var launcherSpecs = map[string]launcherSpec{
 	},
 	"unbuffer":   {},
 	"caffeinate": {valueFlags: flagSet("-t", "-w")},
-	"flock":      {positionals: 1, valueFlags: flagSet("-w", "--timeout", "-E", "--conflict-exit-code"), shellFlags: flagSet("-c", "--command")},
+	"flock":      {positionals: 1, valueFlags: flagSet("-w", "--timeout", "-E", "--conflict-exit-code"), shellFlags: flagSet("-c", launcherFlagCommand)},
 	"numactl":    {valueFlags: flagSet("-N", "-m", "-C", "-i", "-p", "-P")},
 	"cpulimit":   {valueFlags: flagSet("-l", "--limit"), noCommandFlags: flagSet("-p", "--pid", "-e", "--exe")},
 	"trickle":    {valueFlags: flagSet("-d", "-u", "-w", "-t", "-l", "-n")},
@@ -69,7 +79,7 @@ var launcherSpecs = map[string]launcherSpec{
 	"valgrind":  {},
 	"perf": {
 		subcommands:    []string{"stat", "record", "trace"},
-		valueFlags:     flagSet("-e", "--event", "-o", "--output", "-r", "--repeat", "-C", "--cpu", "-G", "--cgroup", "-x", "-F", "-c"),
+		valueFlags:     flagSet("-e", "--event", "-o", launcherFlagOutput, "-r", "--repeat", "-C", "--cpu", "-G", "--cgroup", "-x", "-F", "-c"),
 		noCommandFlags: flagSet("-p", "--pid", "-t", "--tid"),
 	},
 	"torsocks":     {valueFlags: flagSet("-u", "-p", "-a", "-P")},
@@ -78,47 +88,47 @@ var launcherSpecs = map[string]launcherSpec{
 	"xcrun":        {valueFlags: flagSet("--sdk", "-sdk", "--toolchain", "-toolchain")},
 
 	// Toolchain, environment, and secret injectors.
-	"mise":   {subcommands: []string{"exec", "x"}, untilDashDash: true, shellFlags: flagSet("-c", "--command")},
+	"mise":   {subcommands: []string{"exec", "x"}, untilDashDash: true, shellFlags: flagSet("-c", launcherFlagCommand)},
 	"asdf":   {subcommands: []string{"exec"}},
 	"direnv": {subcommands: []string{"exec"}, positionals: 1},
-	"nix":    {subcommands: []string{"develop", "shell"}, requireCommandFlag: true, commandFlags: flagSet("-c", "--command")},
-	"devbox": {subcommands: []string{"run"}, valueFlags: flagSet("-c", "--config", "-e", "--env", "--env-file")},
+	"nix":    {subcommands: []string{"develop", "shell"}, requireCommandFlag: true, commandFlags: flagSet("-c", launcherFlagCommand)},
+	"devbox": {subcommands: []string{"run"}, valueFlags: flagSet("-c", "--config", "-e", "--env", launcherFlagEnvFile)},
 	"uv": {subcommands: []string{"run"}, valueFlags: flagSet(
-		"--with", "--with-requirements", "--python", "-p", "--project", "--directory", "--env-file",
-		"--group", "--extra", "--package", "--index", "--index-url", "--from", "-w",
+		"--with", "--with-requirements", "--python", "-p", launcherFlagProject, "--directory", launcherFlagEnvFile,
+		launcherFlagGroup, "--extra", launcherFlagPackage, "--index", "--index-url", "--from", "-w",
 	)},
 	"uvx":        {valueFlags: flagSet("--with", "--python", "-p", "--from")},
-	"poetry":     {subcommands: []string{"run"}, valueFlags: flagSet("-C", "--directory", "-P", "--project")},
+	"poetry":     {subcommands: []string{"run"}, valueFlags: flagSet("-C", "--directory", "-P", launcherFlagProject)},
 	"pipenv":     {subcommands: []string{"run"}},
 	"pixi":       {subcommands: []string{"run", "exec"}, valueFlags: flagSet("-e", "--environment", "--manifest-path", "-s", "--spec")},
 	"conda":      condaRunSpec,
 	"mamba":      condaRunSpec,
 	"micromamba": condaRunSpec,
-	"npx":        {valueFlags: flagSet("-p", "--package"), shellFlags: flagSet("-c", "--call")},
-	"bunx":       {valueFlags: flagSet("-p", "--package")},
+	"npx":        {valueFlags: flagSet("-p", launcherFlagPackage), shellFlags: flagSet("-c", "--call")},
+	"bunx":       {valueFlags: flagSet("-p", launcherFlagPackage)},
 	"pnpm":       {subcommands: []string{"exec", "dlx"}, valueFlags: flagSet("-C", "--dir", "--filter", "-F")},
 	"yarn":       {subcommands: []string{"exec", "dlx"}},
 	"dotenv":     {valueFlags: flagSet("-e", "-v", "-c")},
-	"dotenvx":    {subcommands: []string{"run"}, valueFlags: flagSet("-f", "--env-file", "-e", "--env", "--convention")},
+	"dotenvx":    {subcommands: []string{"run"}, valueFlags: flagSet("-f", launcherFlagEnvFile, "-e", "--env", "--convention")},
 	"doppler": {
 		subcommands: []string{"run"},
-		valueFlags:  flagSet("-p", "--project", "-c", "--config", "--fallback", "--mount", "--mount-format", "--token"),
-		shellFlags:  flagSet("--command"),
+		valueFlags:  flagSet("-p", launcherFlagProject, "-c", "--config", "--fallback", "--mount", "--mount-format", "--token"),
+		shellFlags:  flagSet(launcherFlagCommand),
 	},
-	"op":        {subcommands: []string{"run"}, valueFlags: flagSet("--env-file", "--account")},
+	"op":        {subcommands: []string{"run"}, valueFlags: flagSet(launcherFlagEnvFile, "--account")},
 	"aws-vault": {subcommands: []string{"exec"}, positionals: 1, valueFlags: flagSet("-d", "--duration", "-t", "--mfa-token", "--region", "--backend")},
 
 	// User and group switching.
 	"su": {
 		shellOnly:  true,
 		escalate:   true,
-		valueFlags: flagSet("-s", "--shell", "-g", "--group", "-G", "--supp-group", "-w", "--whitelist-environment"),
-		shellFlags: flagSet("-c", "--command"),
+		valueFlags: flagSet("-s", "--shell", "-g", launcherFlagGroup, "-G", "--supp-group", "-w", "--whitelist-environment"),
+		shellFlags: flagSet("-c", launcherFlagCommand),
 	},
 	"runuser": {
 		escalate:   true,
-		valueFlags: flagSet("-u", "--user", "-g", "--group", "-G", "--supp-group", "-s", "--shell", "-w"),
-		shellFlags: flagSet("-c", "--command"),
+		valueFlags: flagSet("-u", "--user", "-g", launcherFlagGroup, "-G", "--supp-group", "-s", "--shell", "-w"),
+		shellFlags: flagSet("-c", launcherFlagCommand),
 	},
 	"pkexec": {escalate: true, valueFlags: flagSet("--user", "-u")},
 	"sg":     {positionals: 1, shellFlags: flagSet("-c")},
@@ -150,12 +160,9 @@ func handleLauncher(tokens []string, i, depth int, firstToken string, result *Cl
 
 // extractLauncherCommand returns the command the launcher at tokens[i] runs.
 func extractLauncherCommand(tokens []string, i int, spec launcherSpec) (string, bool) {
-	j := i + 1
-	if len(spec.subcommands) > 0 {
-		if j >= len(tokens) || !slices.Contains(spec.subcommands, tokens[j]) {
-			return "", false
-		}
-		j++
+	j, matched := launcherArgumentStart(tokens, i, spec.subcommands)
+	if !matched {
+		return "", false
 	}
 	if cmd, ok := launcherShellCommand(tokens[j:], spec); ok || spec.shellOnly {
 		return cmd, ok
@@ -209,6 +216,19 @@ func extractLauncherCommand(tokens []string, i int, spec launcherSpec) (string, 
 		return "", false
 	}
 	return strings.Join(tokens[j:], " "), true
+}
+
+// launcherArgumentStart skips a required subcommand or rejects a different
+// subcommand that does not launch a child process.
+func launcherArgumentStart(tokens []string, i int, subcommands []string) (int, bool) {
+	j := i + 1
+	if len(subcommands) == 0 {
+		return j, true
+	}
+	if j >= len(tokens) || !slices.Contains(subcommands, tokens[j]) {
+		return j, false
+	}
+	return j + 1, true
 }
 
 // launcherShellCommand finds a shell-string option (-c 'cmd', --command=cmd)
@@ -287,7 +307,7 @@ func skipTimeArgs(tokens []string, i int) int {
 		case t == "-p" || t == "-v" || t == "-q" || t == "-a" ||
 			t == "--portability" || t == "--verbose" || t == "--quiet" || t == "--append":
 			i++
-		case t == "-o" || t == "-f" || t == "--output" || t == "--format":
+		case t == "-o" || t == "-f" || t == launcherFlagOutput || t == "--format":
 			i += 2
 		case strings.HasPrefix(t, "--output=") || strings.HasPrefix(t, "--format="):
 			i++

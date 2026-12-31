@@ -59,16 +59,6 @@ type ApprovalRequest struct {
 	NonInteractive bool   // true = skip TTY prompt entirely
 }
 
-// RequestApproval checks for an existing valid approval, or resolves via
-// parallel TTY prompt + database polling. The TUI (fuse monitor) can create
-// approval records that the DB poll picks up, enabling centralized approval.
-//
-// Flow:
-//  1. Check for cached approval (ConsumeApproval)
-//  2. Write a pending request so the TUI can see it
-//  3. Run TTY prompt and DB poll in parallel — first to resolve wins
-//  4. Clean up pending request on exit
-//
 // approvalResult carries the outcome of a TTY prompt or DB poll goroutine.
 type approvalResult struct {
 	decision core.Decision
@@ -77,6 +67,15 @@ type approvalResult struct {
 	err      error
 }
 
+// RequestApproval checks for an existing valid approval, or resolves via
+// parallel TTY prompt + database polling. The TUI (fuse monitor) can create
+// approval records that the DB poll picks up, enabling centralized approval.
+//
+// Flow:
+//  1. Check for cached approval (ConsumeApproval)
+//  2. Write a pending request so the TUI can see it
+//  3. Run TTY prompt and DB poll in parallel — first to resolve wins
+//  4. Clean up pending request on resolution, retain it on timeout for a retry
 func (m *Manager) RequestApproval(ctx context.Context, req ApprovalRequest) (core.Decision, error) {
 	// Step 1: Check for an existing valid approval.
 	existing, err := m.ConsumeApproval(req.DecisionKey, req.SessionID)

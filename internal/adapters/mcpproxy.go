@@ -50,6 +50,7 @@ func (r *inFlightRequests) pop(id interface{}) (string, bool) {
 	return method, ok
 }
 
+// RunMCPProxy forwards MCP frames in both directions until either peer disconnects.
 func RunMCPProxy(downstreamName string, stdin io.Reader, stdout, stderr io.Writer) error {
 	cfg, err := config.LoadConfig(config.ConfigPath())
 	if err != nil {
@@ -253,6 +254,7 @@ func processDownstreamMessage(payload []byte, requests *inFlightRequests) (bool,
 	return true, nil
 }
 
+// interceptProxyRequest applies policy before allowing a request to reach the downstream server.
 func interceptProxyRequest(msg jsonRPCMessage) (bool, jsonRPCMessage, error) {
 	mode := config.Mode()
 	if mode == config.ModeDisabled {
@@ -279,6 +281,7 @@ func interceptProxyRequest(msg jsonRPCMessage) (bool, jsonRPCMessage, error) {
 	return true, nil, nil
 }
 
+// interceptToolCall classifies the request and gates approval-required tool calls.
 func interceptToolCall(msg jsonRPCMessage) (bool, jsonRPCMessage, error) {
 	params, _ := msg["params"].(map[string]interface{})
 	name, _ := params["name"].(string)

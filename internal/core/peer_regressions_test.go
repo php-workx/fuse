@@ -18,6 +18,7 @@ type peerCase struct {
 	want    core.Decision
 }
 
+// runPeerCases exercises every regression through the real classifier.
 func runPeerCases(t *testing.T, evaluator *policy.Evaluator, cases []peerCase) {
 	t.Helper()
 	for _, tc := range cases {
@@ -233,4 +234,39 @@ func TestPeerRegression_WrappersDoNotHideCommand(t *testing.T) {
 		peerCase{`mise exec -- git status`, core.DecisionSafe},
 	)
 	runPeerCases(t, policy.NewEvaluator(nil), cases)
+}
+
+// A process substitution attached to a compound redirect still runs a command
+// with its own start-anchored policy rules.
+func TestPeerRegression_CompoundRedirectProcessSubstitutions(t *testing.T) {
+	runPeerCases(t, policy.NewEvaluator(nil), []peerCase{
+		{`(echo ok) > >(git reset --hard)`, core.DecisionCaution},
+		{`{ echo ok; } < <(git push --force origin main)`, core.DecisionCaution},
+		{`if true; then echo ok; fi > >(git reset --hard)`, core.DecisionCaution},
+		{`(echo ok) > >(cat ./readme)`, core.DecisionSafe},
+	})
+}
+
+// GNU rm accepts options after operands, but not after the option terminator.
+func TestPeerRegression_RmOptionsAfterOperands(t *testing.T) {
+	runPeerCases(t, policy.NewEvaluator(nil), []peerCase{
+		{`rm ./scratch -rf`, core.DecisionCaution},
+		{`rm ./scratch -Rf`, core.DecisionCaution},
+		{`rm ./scratch --force -R`, core.DecisionCaution},
+		{`rm -- ./scratch -rf`, core.DecisionSafe},
+		{`rm ./scratch -r`, core.DecisionSafe},
+		{`rm ./scratch -f`, core.DecisionSafe},
+	})
+}
+
+// TestPeerRegression_RmCatastrophicTraversal checks protected and ordinary normalized targets.
+func TestPeerRegression_RmCatastrophicTraversal(t *testing.T) {
+	runPeerCases(t, policy.NewEvaluator(nil), []peerCase{
+		{`rm -r /tmp/../home`, core.DecisionBlocked},
+		{`rm -R /tmp/..`, core.DecisionBlocked},
+		{`rm -rf /tmp/foo/../../etc/`, core.DecisionBlocked},
+		{`rm -r /`, core.DecisionBlocked},
+		{`rm -r /tmp/foo/../scratch`, core.DecisionSafe},
+		{`rm -rf /tmp/foo/../scratch`, core.DecisionCaution},
+	})
 }

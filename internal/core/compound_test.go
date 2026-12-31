@@ -411,3 +411,28 @@ func TestSplitSimpleCompound(t *testing.T) {
 		})
 	}
 }
+
+func TestSplitCompound_CoprocAndNegation(t *testing.T) {
+	for _, tc := range []struct{ command, inner string }{
+		{"coproc { git reset --hard; }", "git reset --hard"},
+		{"! git reset --hard", "git reset --hard"},
+	} {
+		commands, err := SplitCompoundCommand(tc.command)
+		if err != nil {
+			t.Fatalf("SplitCompoundCommand(%q): %v", tc.command, err)
+		}
+		found := false
+		for _, cmd := range commands {
+			if cmd == tc.inner {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("SplitCompoundCommand(%q) = %v, missing %q", tc.command, commands, tc.inner)
+		}
+	}
+	if isCompoundConstruct("echo (") || isCompoundConstruct("echo a; echo b") {
+		t.Fatal("parse failures and multiple statements are not single compound constructs")
+	}
+}

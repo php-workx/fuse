@@ -208,6 +208,7 @@ func assertSymlinkTarget(t *testing.T, path, want string) {
 	}
 }
 
+// TestSetupWorktreeMarksAllTrackedTicketsSkipWorktree covers a large ticket list that can fill a pipe.
 func TestSetupWorktreeMarksAllTrackedTicketsSkipWorktree(t *testing.T) {
 	scriptPath := worktreeScriptPath(t)
 	_, worktreeRoot := newWorktreeFixture(t)

@@ -113,7 +113,7 @@ func extractFromStmt(stmt *syntax.Stmt) []string {
 	var inner []string
 	switch cmd := stmt.Cmd.(type) {
 	case *syntax.BinaryCmd:
-		return extractFromBinaryCmd(cmd)
+		return append(extractFromBinaryCmd(cmd), extractRedirectProcSubsts(stmt.Redirs)...)
 	case *syntax.Subshell:
 		inner = extractFromStmts(cmd.Stmts)
 	case *syntax.Block:
@@ -140,9 +140,11 @@ func extractFromStmt(stmt *syntax.Stmt) []string {
 		result := extractFromCommand(withoutNegation(stmt))
 		return append(result, extractProcSubsts(stmt)...)
 	}
+	inner = append(inner, extractRedirectProcSubsts(stmt.Redirs)...)
 	return append(inner, extractFromCommand(stmt)...)
 }
 
+// extractFromStmts recursively classifies each statement in a compound body.
 func extractFromStmts(stmts []*syntax.Stmt) []string {
 	var result []string
 	for _, stmt := range stmts {
@@ -151,6 +153,7 @@ func extractFromStmts(stmts []*syntax.Stmt) []string {
 	return result
 }
 
+// extractFromIfClause walks conditions and every then/else branch.
 func extractFromIfClause(clause *syntax.IfClause) []string {
 	var result []string
 	for c := clause; c != nil; c = c.Else {
@@ -195,6 +198,7 @@ type restrictOnlyEvaluator struct {
 	PolicyEvaluator
 }
 
+// EvaluateUserRules deliberately omits allow decisions while retaining restrictions.
 func (e restrictOnlyEvaluator) EvaluateUserRules(classNorm string) (Decision, string) {
 	d, reason := e.PolicyEvaluator.EvaluateUserRules(classNorm)
 	if d == DecisionSafe {
@@ -204,10 +208,10 @@ func (e restrictOnlyEvaluator) EvaluateUserRules(classNorm string) (Decision, st
 }
 
 // extractProcSubsts returns the commands run by process substitutions
-// (<(cmd), >(cmd)) anywhere in stmt.
-func extractProcSubsts(stmt *syntax.Stmt) []string {
+// (<(cmd), >(cmd)) below the given syntax node.
+func extractProcSubsts(root syntax.Node) []string {
 	var result []string
-	syntax.Walk(stmt, func(node syntax.Node) bool {
+	syntax.Walk(root, func(node syntax.Node) bool {
 		ps, ok := node.(*syntax.ProcSubst)
 		if !ok {
 			return true
@@ -215,6 +219,16 @@ func extractProcSubsts(stmt *syntax.Stmt) []string {
 		result = append(result, extractFromStmts(ps.Stmts)...)
 		return false
 	})
+	return result
+}
+
+// extractRedirectProcSubsts visits redirects on compound statements without
+// traversing their bodies a second time.
+func extractRedirectProcSubsts(redirs []*syntax.Redirect) []string {
+	var result []string
+	for _, redir := range redirs {
+		result = append(result, extractProcSubsts(redir)...)
+	}
 	return result
 }
 

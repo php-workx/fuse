@@ -134,6 +134,7 @@ func ClassificationNormalize(subCommand string) ClassifiedCommand {
 
 const maxRecursionDepth = 3
 
+// classificationNormalizeRecursive unwraps commands while honoring the recursion bound.
 func classificationNormalizeRecursive(subCommand string, depth int) ClassifiedCommand {
 	result := ClassifiedCommand{}
 
@@ -335,6 +336,7 @@ func handleIndirectWrappers(tokens []string, i, depth int, unbalancedQuotes bool
 	return false
 }
 
+// setOuterAndRecursiveInner retains both the wrapper and commands it runs.
 func setOuterAndRecursiveInner(tokens []string, i int, innerCmd string, depth int, result *ClassifiedCommand) {
 	result.Outer = strings.Join(tokens[i:], " ")
 	appendInnerCommand(result, innerCmd, depth, true)

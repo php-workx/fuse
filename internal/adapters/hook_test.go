@@ -696,6 +696,7 @@ func TestBuildJudgeContext_ScriptWithinCwd(t *testing.T) {
 	}
 }
 
+// enableHookForTest isolates the state and enables the actual hook path.
 func enableHookForTest(t *testing.T) {
 	t.Helper()
 

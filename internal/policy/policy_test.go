@@ -1009,3 +1009,27 @@ func TestEvaluateUserRules_SkipsNilCompiledRule(t *testing.T) {
 		t.Errorf("expected empty decision for nil compiled rule, got %q", dec)
 	}
 }
+
+// The hardcoded guard also protects callers that have not normalized argv
+// paths through the core classifier (including fallback/error paths).
+func TestHardcoded_RmCatastrophicTraversalWithoutNormalization(t *testing.T) {
+	for _, cmd := range []string{
+		"rm -r /tmp/../home",
+		"rm -R /tmp/..",
+		"rm -rf /tmp/foo/../../etc/",
+		"rm -rf /",
+	} {
+		if decision, _ := EvaluateHardcoded(cmd); decision != core.DecisionBlocked {
+			t.Errorf("%q: got %s, want BLOCKED", cmd, decision)
+		}
+	}
+	for _, cmd := range []string{
+		"rm -r /tmp/foo/../scratch",
+		"rm -rf /home/user/../other",
+		"rm -f /tmp/../home",
+	} {
+		if decision, _ := EvaluateHardcoded(cmd); decision == core.DecisionBlocked {
+			t.Errorf("%q: unexpectedly blocked", cmd)
+		}
+	}
+}

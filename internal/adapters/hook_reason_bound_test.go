@@ -9,7 +9,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/php-workx/fuse/internal/approve"
 	"github.com/php-workx/fuse/internal/config"
+	"github.com/php-workx/fuse/internal/core"
 )
 
 // maxAgentDirectiveBytes is the upper bound the tests hold agent-visible
@@ -17,6 +19,7 @@ import (
 // later turn (DCG v0.13.0), so it must not grow with attacker-controlled input.
 const maxAgentDirectiveBytes = 1024
 
+// hookInput builds the same JSON envelope parsed by the real hook.
 func hookInput(t *testing.T, toolName string, toolInput map[string]any) string {
 	t.Helper()
 	b, err := json.Marshal(map[string]any{
@@ -130,5 +133,54 @@ func TestBoundForAgent_CutsOnRuneBoundary(t *testing.T) {
 	}
 	if short := "access denied"; boundForAgent(short) != short {
 		t.Fatalf("short text changed: %q", boundForAgent(short))
+	}
+}
+
+// Dry-run must log and allow a caution while still bounding agent-facing text.
+func TestRunHook_DryRunCautionMessageIsBounded(t *testing.T) {
+	withFuseHome(t)
+	enableDryRunForTest(t)
+	writeProfileConfigForBehaviorTest(t, profileConfigContents(config.ProfileRelaxed, "10s"))
+	writeTestPolicy(t, config.PolicyPath(), "version: \"1\"\nrules:\n  - pattern: '^git status$'\n    action: caution\n    reason: "+strings.Repeat("x", 7000))
+	stderr := &bytes.Buffer{}
+	exitCode := RunHook(strings.NewReader(hookInput(t, "Bash", map[string]any{"command": "git status"})), stderr)
+	if exitCode != 0 || !strings.Contains(stderr.String(), "[fuse] CAUTION") {
+		t.Fatalf("expected CAUTION pass-through, got %d: %.200q", exitCode, stderr.String())
+	}
+	if stderr.Len() > maxAgentDirectiveBytes {
+		t.Fatalf("agent-visible message is %d bytes, want <= %d", stderr.Len(), maxAgentDirectiveBytes)
+	}
+}
+
+// A real cached denial exercises the MCP approval branch without showing a
+// terminal prompt or invoking the downstream tool.
+func TestInterceptToolCall_CachedDenialMessageIsBounded(t *testing.T) {
+	withFuseHome(t)
+	name := "read_" + strings.Repeat("x", 7000)
+	args := map[string]interface{}{"query": "DROP TABLE example"}
+	database, secret, err := openDBAndSecret()
+	if err != nil {
+		t.Fatalf("open DB: %v", err)
+	}
+	defer database.Close()
+	manager, err := approve.NewManager(database, secret)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	if err := manager.CreateApproval(computeMCPDecisionKey(name, args), string(core.DecisionBlocked), "once", ""); err != nil {
+		t.Fatalf("cache denial: %v", err)
+	}
+	msg := jsonRPCMessage{
+		"jsonrpc": "2.0", "id": float64(1), "method": "tools/call",
+		"params": map[string]interface{}{"name": name, "arguments": args},
+	}
+	forward, response, err := interceptToolCall(msg)
+	if err != nil || forward {
+		t.Fatalf("cached denial must not be forwarded: %t, %v", forward, err)
+	}
+	errObj, _ := response["error"].(map[string]interface{})
+	message, _ := errObj["message"].(string)
+	if !strings.Contains(message, "fuse denied MCP tool") || len(message) > maxAgentDirectiveBytes {
+		t.Fatalf("expected bounded cached denial, got %d bytes: %.200q", len(message), message)
 	}
 }

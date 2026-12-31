@@ -232,6 +232,7 @@ func containsRedactionMarker(command string) bool {
 	return false
 }
 
+// parseErrorFingerprint groups recognizable parser diagnostics across spelling changes.
 func parseErrorFingerprint(reason string) (string, bool) {
 	lower := strings.ToLower(reason)
 	switch {
