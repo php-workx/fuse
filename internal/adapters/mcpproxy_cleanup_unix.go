@@ -2,15 +2,23 @@
 
 package adapters
 
-import "os/exec"
+import (
+	"os/exec"
+	"syscall"
+)
 
-// proxyChildCleanup returns a cleanup function for the proxy's downstream
-// server. On Unix, process group management is handled by the OS (Setpgid),
-// so this just kills the direct child.
+func configureProxyChild(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+}
+
+// Kill the dedicated downstream process group so grandchildren cannot keep
+// its output pipes open after the agent disconnects.
 func proxyChildCleanup(cmd *exec.Cmd) func() {
 	return func() {
 		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
+			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+				_ = cmd.Process.Kill()
+			}
 		}
 	}
 }

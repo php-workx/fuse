@@ -18,6 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Correct Linux package installation instructions to use versioned release assets.
+- Ensure cancelled approval requests fail closed without hanging while waiting
+  for worker notifications, retaining pending requests for TUI approval.
+- Terminate the dedicated Unix MCP downstream process group on agent EOF to
+  prevent a long-lived child from holding the output pipe open.
 - Fix worktree setup for repositories with many tracked tickets; avoid an early
   pipe close that could skip marking ticket files as skip-worktree.
 - Reduce classifier false positives around heredocs, environment dumps and

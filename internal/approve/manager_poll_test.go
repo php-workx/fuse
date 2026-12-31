@@ -2,10 +2,12 @@ package approve
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/php-workx/fuse/internal/core"
 	"github.com/php-workx/fuse/internal/db"
 )
 
@@ -196,5 +198,42 @@ func TestRequestApproval_DenyViaDB(t *testing.T) {
 	}
 	if decision != "BLOCKED" {
 		t.Errorf("decision = %q, want BLOCKED (denied via DB)", decision)
+	}
+}
+
+func TestRequestApproval_CancelledContextNeverHangs(t *testing.T) {
+	database := openTestDB(t)
+	mgr, err := NewManager(database, testSecret())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	// Workers may legitimately drop notifications after cancellation. Repeat
+	// the expired-context scenario to cover both channel/cancellation orderings.
+	for i := range 20 {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		done := make(chan approvalResult, 1)
+		key := fmt.Sprintf("cancelled-%d", i)
+		go func() {
+			decision, err := mgr.RequestApproval(ctx, testReq(key, "echo test", "reason", "sess"))
+			done <- approvalResult{decision: decision, err: err}
+		}()
+		select {
+		case result := <-done:
+			if result.decision != core.DecisionBlocked || result.err == nil {
+				t.Fatalf("cancelled request returned %q, %v; want BLOCKED with an error", result.decision, result.err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("cancelled approval request hung waiting for a worker notification")
+		}
+	}
+
+	pending, err := database.ListPendingRequests()
+	if err != nil {
+		t.Fatalf("ListPendingRequests: %v", err)
+	}
+	if len(pending) != 20 {
+		t.Fatalf("cancelled requests must remain visible for retry; got %d pending requests", len(pending))
 	}
 }

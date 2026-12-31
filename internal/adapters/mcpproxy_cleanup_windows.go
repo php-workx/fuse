@@ -7,6 +7,9 @@ import (
 	"os/exec"
 )
 
+// Windows configures its process tree through the job object after Start.
+func configureProxyChild(_ *exec.Cmd) {}
+
 // proxyChildCleanup creates a job object for the proxy's downstream server
 // and returns a cleanup function. On Windows, this ensures the entire process
 // tree is terminated (not just the direct child) when the proxy shuts down.

@@ -66,6 +66,7 @@ func RunMCPProxy(downstreamName string, stdin io.Reader, stdout, stderr io.Write
 	)
 	cmd.Env = buildProxyEnv(proxyCfg.Env)
 	cmd.Stderr = stderr
+	configureProxyChild(cmd)
 
 	downstreamIn, err := cmd.StdinPipe()
 	if err != nil {

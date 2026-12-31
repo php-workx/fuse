@@ -101,8 +101,17 @@ func (m *Manager) RequestApproval(ctx context.Context, req ApprovalRequest) (cor
 	go m.runTTYPrompt(subCtx, req, ch, &workers)
 	go m.runDBPoll(subCtx, req, ch, &workers)
 
-	// Step 4: Wait for first result.
-	r := <-ch
+	// Step 4: Wait for first result or cancellation; workers intentionally
+	// drop notifications after the context expires. Keep the pending request
+	// visible for TUI approval before a retry, but fail closed now.
+	var r approvalResult
+	select {
+	case r = <-ch:
+	case <-ctx.Done():
+		cancel()
+		workers.Wait()
+		return core.DecisionBlocked, fmt.Errorf("%w: %w", errPromptTimeout, ctx.Err())
+	}
 
 	if r.err != nil {
 		return m.handlePromptError(ctx, cancel, ch, deletePending, &workers, r.err)
