@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/php-workx/fuse/internal/config"
+	"github.com/php-workx/fuse/internal/runtimepolicy"
 )
 
 func TestDiagnosticsRejectInvalidRuntime(t *testing.T) {
@@ -32,5 +33,28 @@ func TestDiagnosticsRejectInvalidRuntime(t *testing.T) {
 				t.Errorf("doctor reported %+v", got)
 			}
 		})
+	}
+}
+
+func TestDoctorReportsEffectiveFallback(t *testing.T) {
+	t.Setenv("FUSE_HOME", t.TempDir())
+	if err := config.EnsureDirectories(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config.PolicyPath(), []byte("rules: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtimepolicy.Load(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(config.PolicyPath()); err != nil {
+		t.Fatal(err)
+	}
+	got := checkPolicyYAML()
+	if got.status != "WARN" || !strings.Contains(got.detail, "last_known_good") {
+		t.Errorf("incorrect doctor fallback: %+v", got)
+	}
+	if err := runTestClassify("echo hello"); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -19,6 +19,8 @@ import (
 	"github.com/php-workx/fuse/internal/runtimepolicy"
 )
 
+const sourceCodexShell = "codex-shell"
+
 // codexDrainTimeout is the time to wait for in-flight requests before cancelling.
 // codexDrainPostCancel is the extra drain after cancel for response writes.
 // Overridable in tests to avoid 5s+ waits.
@@ -279,7 +281,7 @@ func handleCodexShellToolCall(ctx context.Context, msg jsonRPCMessage, sessionID
 func executeCodexShellCommand(ctx context.Context, command, cwd, sessionID string, timeout time.Duration) (string, string, int, error) {
 	mode, modeErr := runtimepolicy.LoadMode()
 	if modeErr != nil {
-		recordIntegrityFailure("codex-shell", "codex", sessionID, modeErr)
+		recordIntegrityFailure(sourceCodexShell, "codex", sessionID, modeErr)
 		return "", "", 1, modeErr
 	}
 	if mode == config.ModeDisabled {
@@ -294,7 +296,7 @@ func executeCodexShellCommand(ctx context.Context, command, cwd, sessionID strin
 
 	snapshot, err := runtimepolicy.Load(true)
 	if err != nil {
-		recordIntegrityFailure("codex-shell", "codex", sessionID, err)
+		recordIntegrityFailure(sourceCodexShell, "codex", sessionID, err)
 		return "", "", 1, err
 	}
 	cfg, evaluator := snapshot.Config, snapshot.Evaluator
@@ -337,7 +339,7 @@ func executeCodexShellCommand(ctx context.Context, command, cwd, sessionID strin
 			structuralDecision,
 			effectiveDecision,
 			resolvedProfile(cfg),
-			"codex-shell",
+			sourceCodexShell,
 			"codex",
 			sessionID,
 			command,
@@ -458,7 +460,7 @@ func handleCodexApproval(
 		Command:        command,
 		Reason:         result.Reason,
 		SessionID:      sessionID,
-		Source:         "codex-shell",
+		Source:         sourceCodexShell,
 		NonInteractive: false,
 	})
 }

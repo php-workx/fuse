@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"os"
@@ -152,13 +153,13 @@ func assertSentinel(t *testing.T, cwd, name string, want bool) {
 	}
 }
 
+type runtimeModeCase struct {
+	name, mode         string
+	policy, lkg, allow bool
+}
+
 func TestRuntimeIntegrityModeMatrix(t *testing.T) {
-	for _, tc := range []struct {
-		name, mode string
-		policy     bool
-		lkg        bool
-		allow      bool
-	}{
+	for _, tc := range []runtimeModeCase{
 		{name: "enabled defaults", mode: "enabled", allow: true},
 		{name: "enabled primary", mode: "enabled", policy: true, allow: false},
 		{name: "enabled LKG", mode: "enabled", policy: true, lkg: true, allow: false},
@@ -166,66 +167,138 @@ func TestRuntimeIntegrityModeMatrix(t *testing.T) {
 		{name: "disabled malformed policy", mode: "disabled", allow: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			withFuseHome(t)
-			switch tc.mode {
-			case "enabled":
-				enableFuseForTest(t)
-			case "dryrun":
-				enableDryRunForTest(t)
-			}
-			if tc.policy {
-				if err := os.WriteFile(config.PolicyPath(), []byte("rules: [{pattern: 'echo harmless|list_items', action: block, reason: 'protected'}]\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.lkg {
-				var stderr bytes.Buffer
-				if code := RunHook(strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"echo harmless"}}`), &stderr); code != 2 {
-					t.Fatalf("initial primary not enforced: %d %s", code, stderr.String())
-				}
-				if err := os.Remove(config.PolicyPath()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.mode == "disabled" {
-				if err := os.WriteFile(config.PolicyPath(), []byte("{broken"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, input := range []string{`{"tool_name":"Bash","tool_input":{"command":"echo harmless"}}`, `{"tool_name":"mcp__server__list_items","tool_input":{}}`} {
-				var stderr bytes.Buffer
-				code := RunHook(strings.NewReader(input), &stderr)
-				if (code == 0) != tc.allow {
-					t.Errorf("unexpected hook exit %d: %s", code, stderr.String())
-				}
-			}
-			// Native file mediation still sees the valid snapshot; its own safe path rules are unchanged.
-			if code := RunHook(strings.NewReader(`{"tool_name":"Read","tool_input":{"file_path":"README.md"}}`), &bytes.Buffer{}); code != 0 {
-				t.Errorf("safe native read blocked (code %d)", code)
-			}
-			cwd := t.TempDir()
-			code, err := ExecuteCommand("echo harmless > runner-sentinel.txt", cwd, time.Second)
-			if (code == 0 && err == nil) != tc.allow {
-				t.Errorf("runner: code=%d err=%v", code, err)
-			}
-			assertSentinel(t, cwd, "runner-sentinel.txt", tc.allow)
-			_, _, code, err = executeCodexShellCommand(context.Background(), "echo harmless > codex-sentinel.txt", cwd, "test", time.Second)
-			if (code == 0 && err == nil) != tc.allow {
-				t.Errorf("codex: code=%d err=%v", code, err)
-			}
-			assertSentinel(t, cwd, "codex-sentinel.txt", tc.allow)
-			req := jsonRPCMessage{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]interface{}{"name": "list_items", "arguments": map[string]interface{}{}}}
-			payload, err := encodeJSONRPC(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var downstream, agent bytes.Buffer
-			if err := proxyAgentToDownstream(strings.NewReader(rawMCPFrame(payload)), &downstream, &agent, newInFlightRequests()); err != nil {
-				t.Fatal(err)
-			}
-			if (downstream.Len() > 0) != tc.allow {
-				t.Errorf("proxy forwarding mismatch: %d", downstream.Len())
-			}
+			setupRuntimeModeCase(t, tc)
+			assertHookMode(t, tc.allow)
+			assertInlineMode(t, tc.allow)
+			assertProxyMode(t, tc.allow)
 		})
+	}
+}
+
+func setupRuntimeModeCase(t *testing.T, tc runtimeModeCase) {
+	t.Helper()
+	withFuseHome(t)
+	switch tc.mode {
+	case "enabled":
+		enableFuseForTest(t)
+	case "dryrun":
+		enableDryRunForTest(t)
+	}
+	if tc.policy {
+		if err := os.WriteFile(config.PolicyPath(), []byte("rules: [{pattern: 'echo harmless|list_items', action: block, reason: 'protected'}]\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tc.lkg {
+		var stderr bytes.Buffer
+		if code := RunHook(strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"echo harmless"}}`), &stderr); code != 2 {
+			t.Fatalf("initial primary not enforced: %d %s", code, stderr.String())
+		}
+		if err := os.Remove(config.PolicyPath()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tc.mode == "disabled" {
+		if err := os.WriteFile(config.PolicyPath(), []byte("{broken"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func assertHookMode(t *testing.T, allow bool) {
+	t.Helper()
+	for _, input := range []string{`{"tool_name":"Bash","tool_input":{"command":"echo harmless"}}`, `{"tool_name":"mcp__server__list_items","tool_input":{}}`} {
+		var stderr bytes.Buffer
+		code := RunHook(strings.NewReader(input), &stderr)
+		if (code == 0) != allow {
+			t.Errorf("unexpected hook exit %d: %s", code, stderr.String())
+		}
+	}
+	// Native file mediation still sees the valid snapshot; its own safe path rules are unchanged.
+	if code := RunHook(strings.NewReader(`{"tool_name":"Read","tool_input":{"file_path":"README.md"}}`), &bytes.Buffer{}); code != 0 {
+		t.Errorf("safe native read blocked (code %d)", code)
+	}
+}
+
+func assertInlineMode(t *testing.T, allow bool) {
+	t.Helper()
+	cwd := t.TempDir()
+	code, err := ExecuteCommand("echo harmless > runner-sentinel.txt", cwd, time.Second)
+	if (code == 0 && err == nil) != allow {
+		t.Errorf("runner: code=%d err=%v", code, err)
+	}
+	assertSentinel(t, cwd, "runner-sentinel.txt", allow)
+	_, _, code, err = executeCodexShellCommand(context.Background(), "echo harmless > codex-sentinel.txt", cwd, "test", time.Second)
+	if (code == 0 && err == nil) != allow {
+		t.Errorf("codex: code=%d err=%v", code, err)
+	}
+	assertSentinel(t, cwd, "codex-sentinel.txt", allow)
+}
+
+func assertProxyMode(t *testing.T, allow bool) {
+	t.Helper()
+	req := jsonRPCMessage{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]interface{}{"name": "list_items", "arguments": map[string]interface{}{}}}
+	payload, err := encodeJSONRPC(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var downstream, agent bytes.Buffer
+	if err := proxyAgentToDownstream(strings.NewReader(rawMCPFrame(payload)), &downstream, &agent, newInFlightRequests()); err != nil {
+		t.Fatal(err)
+	}
+	if (downstream.Len() > 0) != allow {
+		t.Errorf("proxy forwarding mismatch: %d", downstream.Len())
+	}
+}
+
+func TestRuntimeIntegrityMalformedFrames(t *testing.T) {
+	for _, frame := range []string{"Content-Length: -1\r\n\r\n", "Content-Length: 2\r\nContent-Length: 3\r\n\r\n{}", strings.Repeat("X: "+strings.Repeat("a", 3000)+"\r\n", 3) + "\r\n"} {
+		if _, err := readMCPFrame(bufio.NewReader(strings.NewReader(frame))); err == nil {
+			t.Error("malformed frame accepted")
+		}
+	}
+	if _, err := decodeJSONRPC([]byte("null")); err == nil {
+		t.Error("null JSON RPC accepted")
+	}
+}
+
+func TestRuntimeIntegrityProtectsProxyStartupAndResources(t *testing.T) {
+	withFuseHome(t)
+	// A disabled proxy still needs valid configuration to select a downstream.
+	if err := RunMCPProxy("missing", strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+		t.Fatal("missing downstream accepted")
+	}
+	if err := os.WriteFile(config.ConfigPath(), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunMCPProxy("missing", strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+		t.Fatal("invalid proxy config accepted")
+	}
+	if err := os.Remove(config.ConfigPath()); err != nil {
+		t.Fatal(err)
+	}
+	enableFuseForTest(t)
+	if err := os.WriteFile(config.PolicyPath(), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunMCPProxy("missing", strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "policy_invalid") {
+		t.Errorf("startup ignored policy integrity: %v", err)
+	}
+	for _, params := range []map[string]interface{}{{}, {"uri": "file:///tmp/benign"}} {
+		req := jsonRPCMessage{"id": 1, "method": "resources/read", "params": params}
+		allowed, response, err := interceptProxyRequest(req)
+		if allowed || response == nil || err != nil {
+			t.Errorf("resource allowed: %v %v %v", allowed, response, err)
+		}
+	}
+}
+
+func TestRuntimeIntegrityCodexRejectsNonStringCWD(t *testing.T) {
+	withFuseHome(t)
+	enableFuseForTest(t)
+	req := jsonRPCMessage{"id": 1, "method": "tools/call", "params": map[string]interface{}{"name": "run_command", "arguments": map[string]interface{}{"command": "echo harmless", "cwd": 42}}}
+	response, handled, err := handleCodexShellToolCall(context.Background(), req, "test")
+	if err != nil || !handled || response["error"] == nil {
+		t.Errorf("invalid cwd accepted: %v %v %v", response, handled, err)
 	}
 }

@@ -100,3 +100,17 @@ func TestRuntimeSnapshotURLTrustIsolated(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestRuntimeIntegrityErrorCodes(t *testing.T) {
+	setupRuntime(t)
+	writeRuntimeFile(t, config.ConfigPath(), "llm_judge: {mode: typo}\n")
+	if _, err := Load(true); err == nil || !strings.Contains(err.Error(), ConfigInvalid) {
+		t.Errorf("invalid config accepted: %v", err)
+	}
+	if err := os.Mkdir(config.EnabledMarkerPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadMode(); err == nil || !strings.Contains(err.Error(), ModeInvalid) {
+		t.Errorf("invalid mode accepted: %v", err)
+	}
+}

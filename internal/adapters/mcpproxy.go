@@ -18,6 +18,8 @@ import (
 	"github.com/php-workx/fuse/internal/runtimepolicy"
 )
 
+const sourceMCPProxy = "mcp-proxy"
+
 type inFlightRequests struct {
 	mu      sync.Mutex
 	methods map[string]string
@@ -56,7 +58,7 @@ func RunMCPProxy(downstreamName string, stdin io.Reader, stdout, stderr io.Write
 	var cfg *config.Config
 	mode, modeErr := runtimepolicy.LoadMode()
 	if modeErr != nil {
-		recordIntegrityFailure("mcp-proxy", "", "", modeErr)
+		recordIntegrityFailure(sourceMCPProxy, "", "", modeErr)
 		return modeErr
 	}
 	if mode == config.ModeDisabled {
@@ -68,7 +70,7 @@ func RunMCPProxy(downstreamName string, stdin io.Reader, stdout, stderr io.Write
 	} else {
 		snapshot, err := runtimepolicy.Load(true)
 		if err != nil {
-			recordIntegrityFailure("mcp-proxy", "", "", err)
+			recordIntegrityFailure(sourceMCPProxy, "", "", err)
 			return err
 		}
 		cfg = snapshot.Config
@@ -281,7 +283,7 @@ func processDownstreamMessage(payload []byte, requests *inFlightRequests) (bool,
 func interceptProxyRequest(msg jsonRPCMessage) (bool, jsonRPCMessage, error) {
 	mode, modeErr := runtimepolicy.LoadMode()
 	if modeErr != nil {
-		recordIntegrityFailure("mcp-proxy", "", "", modeErr)
+		recordIntegrityFailure(sourceMCPProxy, "", "", modeErr)
 		return false, jsonRPCErrorResponse(msg["id"], -32000, modeErr.Error()), nil
 	}
 	if mode == config.ModeDisabled {
@@ -299,7 +301,7 @@ func interceptProxyRequest(msg jsonRPCMessage) (bool, jsonRPCMessage, error) {
 			return false, jsonRPCErrorResponse(msg["id"], -32602, "invalid resource URI"), nil
 		}
 		if _, err := runtimepolicy.Load(true); err != nil {
-			recordIntegrityFailure("mcp-proxy", "", "", err)
+			recordIntegrityFailure(sourceMCPProxy, "", "", err)
 			return false, jsonRPCErrorResponse(msg["id"], -32000, err.Error()), nil
 		}
 		if sensitive, target := isSensitiveResourceRequest(msg); sensitive && mode != config.ModeDryRun {
@@ -327,7 +329,7 @@ func interceptToolCall(msg jsonRPCMessage, dryRun bool) (bool, jsonRPCMessage, e
 	}
 	snapshot, err := runtimepolicy.Load(true)
 	if err != nil {
-		recordIntegrityFailure("mcp-proxy", "", "", err)
+		recordIntegrityFailure(sourceMCPProxy, "", "", err)
 		return false, jsonRPCErrorResponse(msg["id"], -32000, err.Error()), nil
 	}
 	result := classifyMCPToolCall(name, arguments, snapshot.Evaluator, snapshot.URLs)
@@ -385,7 +387,7 @@ func requestMCPApproval(name string, arguments map[string]interface{}, reason st
 		DecisionKey: result.DecisionKey,
 		Command:     extractCommandFromResult(result),
 		Reason:      result.Reason,
-		Source:      "mcp-proxy",
+		Source:      sourceMCPProxy,
 	})
 	if err != nil {
 		return false, err
