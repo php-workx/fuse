@@ -153,83 +153,18 @@ func TestUnverifiedExecutionAdaptersEnforceScopedApproval(t *testing.T) {
 	}
 	for _, source := range []string{"run", "codex"} {
 		t.Run(source, func(t *testing.T) {
-			withFuseHome(t)
-			enableFuseForTest(t)
-			t.Setenv("FUSE_NON_INTERACTIVE", "1")
-			t.Setenv("FUSE_FIXTURE_TOOL", "printf")
-			writeProfileConfigForBehaviorTest(t, "profile: relaxed\nllm_judge:\n  mode: off\n")
-			cwd, err := filepath.EvalSymlinks(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			session := ""
-			if source == "codex" {
-				session = "fixture"
-			}
+			session, snap, mgr := setupScopedExecutionFixture(t, source)
+			cwd := scopedFixtureCwd(t)
 			const command = `"$FUSE_FIXTURE_TOOL" '%s' fixture > approval-sentinel`
-			snap, err := runtimepolicy.Load(true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			result, err := core.Classify(core.ShellRequest{RawCommand: command, Cwd: cwd, Source: source, SessionID: session, URLPolicy: snap.URLs}, snap.Evaluator)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if result.Decision != core.DecisionApproval || !core.IsScopedApprovalKey(result.ApprovalDecisionKey()) {
-				t.Fatalf("fixture not incomplete: %+v", result)
-			}
-			db, secret, err := openDBAndSecret()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			mgr, err := approve.NewManager(db, secret)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err = mgr.CreateApproval(result.DecisionKey, string(core.DecisionApproval), "forever", session); err != nil {
-				t.Fatal(err)
-			}
-			execute := func(wantAllow bool) {
-				t.Helper()
-				var status int
-				var err error
-				switch source {
-				case "run":
-					status, err = ExecuteCommand(command, cwd, 3*time.Second)
-				case "codex":
-					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-					defer cancel()
-					_, _, status, err = executeCodexShellCommand(ctx, command, cwd, session, 3*time.Second)
-				}
-				if wantAllow {
-					if status != 0 || err != nil {
-						t.Fatalf("approved fixture did not run: %d %v", status, err)
-					}
-				} else if source == "codex" {
-					if !errors.Is(err, errApprovalDenied) {
-						t.Fatalf("not user-denied: %d %v", status, err)
-					}
-				} else if status != 1 || err != nil {
-					t.Fatalf("not user-denied: %d %v", status, err)
-				}
-			}
-			if err = mgr.CreateApproval(result.ApprovalDecisionKey(), string(core.DecisionBlocked), "once", session); err != nil {
-				t.Fatal(err)
-			}
-			execute(false)
+			result := classifyScopedFixture(t, snap, command, cwd, source, session)
+			grantScopedFixture(t, mgr, result.DecisionKey, core.DecisionApproval, "forever", session)
+			grantScopedFixture(t, mgr, result.ApprovalDecisionKey(), core.DecisionBlocked, "once", session)
+			runScopedFixture(t, source, command, cwd, session, false)
 			sentinel := filepath.Join(cwd, "approval-sentinel")
-			if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
-				t.Fatalf("denied execution created sentinel: %v", err)
-			}
-			if err = mgr.CreateApproval(result.ApprovalDecisionKey(), string(core.DecisionApproval), "once", session); err != nil {
-				t.Fatal(err)
-			}
-			execute(true)
-			body, err := os.ReadFile(sentinel)
-			if err != nil || string(body) != "fixture" {
-				t.Fatalf("approved fixture sentinel %q: %v", body, err)
-			}
+			checkScopedSentinel(t, sentinel, false)
+			grantScopedFixture(t, mgr, result.ApprovalDecisionKey(), core.DecisionApproval, "once", session)
+			runScopedFixture(t, source, command, cwd, session, true)
+			checkScopedSentinel(t, sentinel, true)
 		})
 	}
 }
@@ -272,82 +207,123 @@ func TestRelativeExecutionCwdUsesActualScopedContext(t *testing.T) {
 	}
 	for _, source := range []string{"run", "codex"} {
 		t.Run(source, func(t *testing.T) {
-			withFuseHome(t)
-			enableFuseForTest(t)
-			t.Setenv("FUSE_NON_INTERACTIVE", "1")
-			t.Setenv("FUSE_FIXTURE_TOOL", "printf")
-			writeProfileConfigForBehaviorTest(t, "profile: relaxed\nllm_judge:\n  mode: off\n")
-			session := ""
-			if source == "codex" {
-				session = "fixture"
-			}
+			session, snap, mgr := setupScopedExecutionFixture(t, source)
 			const command = `"$FUSE_FIXTURE_TOOL" '%s' fixture > relative-sentinel`
-			snap, err := runtimepolicy.Load(true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			d, secret, err := openDBAndSecret()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer d.Close()
-			mgr, err := approve.NewManager(d, secret)
-			if err != nil {
-				t.Fatal(err)
-			}
 			for _, allow := range []bool{true, false} {
-				actual, err := filepath.EvalSymlinks(t.TempDir())
-				if err != nil {
-					t.Fatal(err)
-				}
+				actual := scopedFixtureCwd(t)
 				t.Chdir(actual)
-				result, err := core.Classify(core.ShellRequest{RawCommand: command, Cwd: actual, Source: source, SessionID: session, URLPolicy: snap.URLs}, snap.Evaluator)
-				if err != nil {
-					t.Fatal(err)
-				}
+				result := classifyScopedFixture(t, snap, command, actual, source, session)
 				decision := core.DecisionBlocked
 				if allow {
 					decision = core.DecisionApproval
 				}
-				if err = mgr.CreateApproval(result.ApprovalDecisionKey(), string(decision), "once", session); err != nil {
-					t.Fatal(err)
-				}
+				grantScopedFixture(t, mgr, result.ApprovalDecisionKey(), decision, "once", session)
 				// A denial under the former relative key must not affect the actual cwd grant.
-				if err = mgr.CreateApproval(core.ScopedApprovalKey(result.DecisionKey, command, ".", source, session), string(core.DecisionBlocked), "once", session); err != nil {
-					t.Fatal(err)
-				}
-				var status int
-				switch source {
-				case "run":
-					status, err = ExecuteCommand(command, ".", 3*time.Second)
-				case "codex":
-					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-					_, _, status, err = executeCodexShellCommand(ctx, command, ".", session, 3*time.Second)
-					cancel()
-				}
-				sentinel := filepath.Join(actual, "relative-sentinel")
-				if allow {
-					if status != 0 || err != nil {
-						t.Fatalf("actual cwd approval failed: %d %v", status, err)
-					}
-					body, err := os.ReadFile(sentinel)
-					if err != nil || string(body) != "fixture" {
-						t.Fatalf("fixture sentinel %q: %v", body, err)
-					}
-				} else {
-					if source == "codex" {
-						if !errors.Is(err, errApprovalDenied) {
-							t.Fatalf("different cwd not user-denied: %d %v", status, err)
-						}
-					} else if status != 1 || err != nil {
-						t.Fatalf("different cwd not user-denied: %d %v", status, err)
-					}
-					if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
-						t.Fatalf("denied cwd executed: %v", err)
-					}
-				}
+				grantScopedFixture(t, mgr, core.ScopedApprovalKey(result.DecisionKey, command, ".", source, session), core.DecisionBlocked, "once", session)
+				runScopedFixture(t, source, command, ".", session, allow)
+				checkScopedSentinel(t, filepath.Join(actual, "relative-sentinel"), allow)
 			}
 		})
+	}
+}
+
+func setupScopedExecutionFixture(t *testing.T, source string) (string, runtimepolicy.Snapshot, *approve.Manager) {
+	t.Helper()
+	withFuseHome(t)
+	enableFuseForTest(t)
+	t.Setenv("FUSE_NON_INTERACTIVE", "1")
+	t.Setenv("FUSE_FIXTURE_TOOL", "printf")
+	writeProfileConfigForBehaviorTest(t, "profile: relaxed\nllm_judge:\n  mode: off\n")
+	session := ""
+	if source == "codex" {
+		session = "fixture"
+	}
+	snap, err := runtimepolicy.Load(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, secret, err := openDBAndSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	mgr, err := approve.NewManager(database, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return session, snap, mgr
+}
+
+func scopedFixtureCwd(t *testing.T) string {
+	t.Helper()
+	cwd, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cwd
+}
+
+func classifyScopedFixture(t *testing.T, snap runtimepolicy.Snapshot, command, cwd, source, session string) *core.ClassifyResult {
+	t.Helper()
+	result, err := core.Classify(core.ShellRequest{RawCommand: command, Cwd: cwd, Source: source, SessionID: session, URLPolicy: snap.URLs}, snap.Evaluator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Decision != core.DecisionApproval || !core.IsScopedApprovalKey(result.ApprovalDecisionKey()) {
+		t.Fatalf("fixture not incomplete: %+v", result)
+	}
+	return result
+}
+
+func grantScopedFixture(t *testing.T, mgr *approve.Manager, key string, decision core.Decision, scope, session string) {
+	t.Helper()
+	if err := mgr.CreateApproval(key, string(decision), scope, session); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runScopedFixture(t *testing.T, source, command, cwd, session string, wantAllow bool) {
+	t.Helper()
+	var status int
+	var err error
+	switch source {
+	case "run":
+		status, err = ExecuteCommand(command, cwd, 3*time.Second)
+	case "codex":
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_, _, status, err = executeCodexShellCommand(ctx, command, cwd, session, 3*time.Second)
+	default:
+		t.Fatalf("unexpected fixture source %q", source)
+	}
+	if wantAllow {
+		if status != 0 || err != nil {
+			t.Fatalf("approved fixture did not run: %d %v", status, err)
+		}
+		return
+	}
+	if source == "codex" {
+		if !errors.Is(err, errApprovalDenied) {
+			t.Fatalf("not user-denied: %d %v", status, err)
+		}
+		return
+	}
+	if status != 1 || err != nil {
+		t.Fatalf("not user-denied: %d %v", status, err)
+	}
+}
+
+func checkScopedSentinel(t *testing.T, path string, wantAllow bool) {
+	t.Helper()
+	if wantAllow {
+		body, err := os.ReadFile(path)
+		if err != nil || string(body) != "fixture" {
+			t.Fatalf("approved fixture sentinel %q: %v", body, err)
+		}
+		return
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("denied execution created sentinel: %v", err)
 	}
 }
 
