@@ -3,6 +3,7 @@
 A local firewall for AI agent commands.
 
 [![CI](https://github.com/php-workx/fuse/actions/workflows/ci.yml/badge.svg)](https://github.com/php-workx/fuse/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/php-workx/fuse)](https://github.com/php-workx/fuse/releases/latest)
 [![Go](https://img.shields.io/github/go-mod/go-version/php-workx/fuse)](https://go.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -37,22 +38,29 @@ decide when risky commands need review. No cloud, no API keys, everything local.
 # macOS
 brew install php-workx/tap/fuse
 
+# Resolve the latest release tag (Linux package filenames include the version).
+tag_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/php-workx/fuse/releases/latest)"
+tag="${tag_url##*/}"
+version="${tag#v}"
+arch=amd64  # use arm64 on ARM-based Linux
+base="https://github.com/php-workx/fuse/releases/download/$tag"
+
 # Debian/Ubuntu
-curl -sSfL https://github.com/php-workx/fuse/releases/latest/download/fuse_amd64.deb -o fuse.deb
+curl -fsSL "$base/fuse_${version}_linux_${arch}.deb" -o fuse.deb
 sudo dpkg -i fuse.deb
 
 # Fedora/RHEL
-curl -sSfL https://github.com/php-workx/fuse/releases/latest/download/fuse_amd64.rpm -o fuse.rpm
+curl -fsSL "$base/fuse_${version}_linux_${arch}.rpm" -o fuse.rpm
 sudo rpm -i fuse.rpm
 
 # Alpine
-curl -sSfL https://github.com/php-workx/fuse/releases/latest/download/fuse_amd64.apk -o fuse.apk
+curl -fsSL "$base/fuse_${version}_linux_${arch}.apk" -o fuse.apk
 sudo apk add --allow-untrusted fuse.apk
 
 # Windows PowerShell
 irm https://raw.githubusercontent.com/php-workx/fuse/main/install.ps1 | iex
 
-# From source (requires Go 1.25+)
+# From source (requires Go 1.25.8+)
 go install github.com/php-workx/fuse/cmd/fuse@latest
 ```
 
@@ -233,6 +241,10 @@ just test        # tests with race detector + coverage
 See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
 
 </details>
+
+## Reporting security issues
+
+See [SECURITY.md](SECURITY.md) for private reporting guidance.
 
 ## License
 

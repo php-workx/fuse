@@ -2,10 +2,10 @@
 # Single source of truth for "my code is clean" — hooks and CI delegate here.
 
 # Pinned tool versions — keep in sync with CI (.github/workflows/ci.yml)
-golangci_lint_ver := "v2.11.3"
-gofumpt_ver       := "v0.7.0"
-govulncheck_ver   := "v1.1.4"
-actionlint_ver    := "v1.7.11"
+golangci_lint_ver := "v2.16.0"
+gofumpt_ver       := "v0.12.0"
+govulncheck_ver   := "v1.11.0"
+actionlint_ver    := "v1.7.12"
 
 version    := `git describe --tags --always --dirty 2>/dev/null || echo "dev"`
 commit     := `git rev-parse --short HEAD 2>/dev/null || echo "unknown"`
@@ -291,8 +291,8 @@ install-dev:
     go install golang.org/x/vuln/cmd/govulncheck@{{govulncheck_ver}}
     go install mvdan.cc/gofumpt@{{gofumpt_ver}}
     go install github.com/rhysd/actionlint/cmd/actionlint@{{actionlint_ver}}
-    go install golang.org/x/tools/cmd/goimports@latest
-    go install golang.org/x/tools/cmd/deadcode@latest
+    go install golang.org/x/tools/cmd/goimports@v0.54.0
+    go install golang.org/x/tools/cmd/deadcode@v0.54.0
     @echo "Installing git hooks..."
     @bash scripts/install-hooks.sh
     @echo "Done! Development environment ready."

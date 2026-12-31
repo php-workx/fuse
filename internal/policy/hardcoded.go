@@ -269,7 +269,8 @@ var HardcodedBlocked = []HardcodedRule{
 	{
 		Pattern: regexp.MustCompile(
 			`\bsqlite3?\b.*\b(DELETE|DROP|INSERT|UPDATE|ALTER|ATTACH|DETACH|VACUUM|REINDEX)\b.*fuse\.db` +
-				`|\bsqlite3?\s+.*fuse\.db\b.*\b(DELETE|DROP|INSERT|UPDATE|ALTER|ATTACH|DETACH|VACUUM|REINDEX)\b`),
+				`|\bsqlite3?\s+.*fuse\.db\b.*\b(DELETE|DROP|INSERT|UPDATE|ALTER|ATTACH|DETACH|VACUUM|REINDEX)\b`,
+		),
 		Reason: "Cannot modify fuse database through mediated path",
 	},
 
@@ -279,7 +280,8 @@ var HardcodedBlocked = []HardcodedRule{
 	{
 		Pattern: regexp.MustCompile(
 			`(?i)\b(python[23]?|node|perl|ruby|(ba)?sh|pwsh|powershell(?:\.exe)?)\s+(-c|-e|--eval|-Command|-EncodedCommand)\b` +
-				`.*(~[/\\]\.fuse[/\\]|\.fuse[/\\]|\.claude[/\\]settings\.json|fuse\.db|secret\.key)`),
+				`.*(~[/\\]\.fuse[/\\]|\.fuse[/\\]|\.claude[/\\]settings\.json|fuse\.db|secret\.key)`,
+		),
 		Reason: "Cannot reference fuse-managed files through inline interpreter/eval",
 	},
 

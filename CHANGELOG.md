@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Refresh direct Go dependencies within the existing Go 1.25.8 compatibility floor;
+  build CI and release binaries with the supported Go 1.26 patch series.
+- Update development tools and pin GitHub Actions; add scheduled checks, automated
+  dependency-update PRs and snapshot package smoke tests.
+- Recognize quoted and unquoted shell parser diagnostics when replaying
+  redacted command events.
+
+### Fixed
+
+- Correct Linux package installation instructions to use versioned release assets.
+- Fix worktree setup for repositories with many tracked tickets; avoid an early
+  pipe close that could skip marking ticket files as skip-worktree.
+- Reduce classifier false positives around heredocs, environment dumps and
+  inert loopback literals.
+- Add native Codex hooks when supported, retaining the MCP fallback, initialize
+  the event database on install, and warn when the hook binary is stale.
+
 ### Security
 
 - A user `allow` rule no longer clears a command fuse cannot parse, or the commands inside subshells, `{ }` groups, `if`/`while`/`for`/`case` bodies, functions, and process substitutions; hardcoded rules now run before user rules for unparseable input
@@ -14,6 +33,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ssh remote commands are analyzed like `sh -c`, including nested `bash -c`, `eval`, and further ssh hops
 - Process substitution into a shell (`bash <(...)`, `source <(...)`, `> >(sh)`) is flagged like piping to a shell
 - Text echoed back to agents in deny and caution messages (reasons, file paths, MCP tool names) is capped at 256 bytes
+
+## [0.1.2] - 2026-04-12
+
+### Added
+
+- Windows PowerShell installer, console approval prompts, shell handling,
+  Job Object process management and Windows security rules.
+- Tiered classification pipeline and dark/light demo GIFs.
+
+### Fixed
+
+- Improve heredoc classification, keyboard navigation in the approvals view,
+  and multiline PowerShell quote-state handling.
+
+## [0.1.1] - 2026-03-24
+
+### Added
+
+- Debian, RPM and Alpine packages through GoReleaser/nFPM.
 
 ## [0.1.0] - 2026-03-24
 
@@ -40,5 +78,7 @@ Initial public beta release.
 - Linux: linux/amd64, linux/arm64
 - Windows: not supported in v1
 
-[Unreleased]: https://github.com/php-workx/fuse/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/php-workx/fuse/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/php-workx/fuse/releases/tag/v0.1.2
+[0.1.1]: https://github.com/php-workx/fuse/releases/tag/v0.1.1
 [0.1.0]: https://github.com/php-workx/fuse/releases/tag/v0.1.0

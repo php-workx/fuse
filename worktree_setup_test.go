@@ -3,6 +3,7 @@
 package fuse_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -204,5 +205,23 @@ func assertSymlinkTarget(t *testing.T, path, want string) {
 	}
 	if gotEval != wantEval {
 		t.Fatalf("expected %s -> %s, got %s", path, wantEval, gotEval)
+	}
+}
+
+func TestSetupWorktreeMarksAllTrackedTicketsSkipWorktree(t *testing.T) {
+	scriptPath := worktreeScriptPath(t)
+	_, worktreeRoot := newWorktreeFixture(t)
+	for i := range 1500 {
+		name := fmt.Sprintf("ticket-for-setup-fixture-%04d.md", i)
+		writeWorktreeFile(t, filepath.Join(worktreeRoot, ".tickets", name), "ticket\n")
+	}
+	runWorktreeCmd(t, worktreeRoot, "git", "add", ".tickets")
+	runWorktreeCmd(t, worktreeRoot, "git", "commit", "-m", "many tracked tickets")
+	runWorktreeCmd(t, worktreeRoot, "bash", scriptPath)
+	output := runWorktreeCmd(t, worktreeRoot, "git", "ls-files", "-v", "--", ".tickets")
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		if !strings.HasPrefix(line, "S ") {
+			t.Fatalf("expected all tracked tickets to be marked skip-worktree, got %q", line)
+		}
 	}
 }

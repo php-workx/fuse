@@ -116,7 +116,8 @@ func (t *BinaryTOFU) compareAndStore(path, basename, currentHash string, info os
 	if exists && entry.hash != currentHash {
 		return DecisionBlocked, fmt.Sprintf(
 			"binary identity changed for %s (%s): expected %s, got %s",
-			basename, path, hashPrefix(entry.hash), hashPrefix(currentHash))
+			basename, path, hashPrefix(entry.hash), hashPrefix(currentHash),
+		)
 	}
 
 	t.entries[path] = binaryEntry{hash: currentHash, mtime: info.ModTime(), size: info.Size()}

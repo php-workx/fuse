@@ -68,7 +68,7 @@ ensure_link() {
     elif [ -e "$target_path" ]; then
         ensure_no_local_git_entries "$name" "$target_path"
 
-        if [ "$name" != ".tickets" ] && find "$target_path" -mindepth 1 -maxdepth 1 -print -quit | grep -q .; then
+        if [ "$name" != ".tickets" ] && [ -n "$(find "$target_path" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
             echo "error: refusing to replace non-empty path: $target_path" >&2
             exit 1
         fi
@@ -81,7 +81,7 @@ ensure_link() {
     ensure_excluded "$name"
 
     if [ "$name" = ".tickets" ]; then
-        if git ls-files -- "$name" | grep -q .; then
+        if [ -n "$(git ls-files -- "$name")" ]; then
             git ls-files -z -- "$name" | xargs -0 git update-index --skip-worktree --
         fi
     fi
