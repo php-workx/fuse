@@ -25,32 +25,31 @@ type shellWordFact struct {
 }
 
 type shellEvidenceBudget struct {
-	context                                 context.Context
 	rawSource                               bool
 	nodes, extractedBytes, referencedInputs int
 	evidence                                AnalysisEvidence
 }
 
-func scanShellEvidence(command string, budget shellEvidenceBudget) shellEvidenceBudget {
-	budget.visitScript(command, 0)
-	if budget.exhausted() {
+func scanShellEvidence(ctx context.Context, command string, budget shellEvidenceBudget) shellEvidenceBudget {
+	budget.visitScript(ctx, command, 0)
+	if budget.exhausted(ctx) {
 		budget.evidence.Merge(incompleteEvidence(EvidenceBudgetExhausted))
 	}
 	return budget
 }
 
-func (r *analysisRun) evidenceForSubCommand(command string) AnalysisEvidence {
+func (r *analysisRun) evidenceForSubCommand(ctx context.Context, command string) AnalysisEvidence {
 	if command == r.rawCommand {
 		return r.rawEvidence.Clone()
 	}
-	return r.roleEvidence(command)
+	return r.roleEvidence(ctx, command)
 }
 
-func (r *analysisRun) roleEvidence(command string) AnalysisEvidence {
-	if r.exhausted() {
+func (r *analysisRun) roleEvidence(ctx context.Context, command string) AnalysisEvidence {
+	if r.exhausted(ctx) {
 		return incompleteEvidence(EvidenceBudgetExhausted)
 	}
-	scan := scanShellEvidence(command, shellEvidenceBudget{context: r.ctx, nodes: r.roleNodes, extractedBytes: r.textBytes})
+	scan := scanShellEvidence(ctx, command, shellEvidenceBudget{nodes: r.roleNodes, extractedBytes: r.textBytes})
 	r.roleNodes, r.textBytes = scan.nodes, scan.extractedBytes
 	if slices.Contains(scan.evidence.Codes, EvidenceBudgetExhausted) {
 		r.limited = true
@@ -58,17 +57,17 @@ func (r *analysisRun) roleEvidence(command string) AnalysisEvidence {
 	return scan.evidence
 }
 
-func (b *shellEvidenceBudget) exhausted() bool {
+func (b *shellEvidenceBudget) exhausted(ctx context.Context) bool {
 	return b.nodes > maxShellNodes || b.extractedBytes > maxShellExtractedBytes ||
-		b.referencedInputs > maxShellReferencedInputs || (b.context != nil && b.context.Err() != nil)
+		b.referencedInputs > maxShellReferencedInputs || ctx.Err() != nil
 }
 
-func (b *shellEvidenceBudget) visitScript(command string, depth int) {
+func (b *shellEvidenceBudget) visitScript(ctx context.Context, command string, depth int) {
 	if DetectShellType(command) != ShellBash {
 		return
 	}
 	b.extractedBytes += len(command)
-	if depth > maxRecursionDepth || b.exhausted() {
+	if depth > maxRecursionDepth || b.exhausted(ctx) {
 		b.evidence.Merge(incompleteEvidence(EvidenceBudgetExhausted))
 		return
 	}
@@ -82,19 +81,19 @@ func (b *shellEvidenceBudget) visitScript(command string, depth int) {
 			return true
 		}
 		b.nodes++
-		if b.exhausted() {
+		if b.exhausted(ctx) {
 			b.evidence.Merge(incompleteEvidence(EvidenceBudgetExhausted))
 			return false
 		}
 		switch node := n.(type) {
 		case *syntax.Stmt:
-			b.visitStdinCode(node, depth)
+			b.visitStdinCode(ctx, node, depth)
 		case *syntax.CallExpr:
-			b.visitCall(node, depth)
+			b.visitCall(ctx, node, depth)
 		case *syntax.Redirect:
 			b.visitRedirect(node)
 		}
-		return !b.exhausted()
+		return !b.exhausted(ctx)
 	})
 }
 
@@ -197,12 +196,12 @@ func literalText(s string, quoted bool) (string, bool) {
 	return result.String(), true
 }
 
-func (b *shellEvidenceBudget) visitCall(call *syntax.CallExpr, depth int) {
+func (b *shellEvidenceBudget) visitCall(ctx context.Context, call *syntax.CallExpr, depth int) {
 	if len(call.Args) == 0 {
 		return
 	}
 	facts, tokens := callWordFacts(call)
-	b.visitArgv(facts, tokens, depth)
+	b.visitArgv(ctx, facts, tokens, depth)
 }
 
 func callWordFacts(call *syntax.CallExpr) ([]shellWordFact, []string) {
@@ -226,7 +225,7 @@ func callWordFacts(call *syntax.CallExpr) ([]shellWordFact, []string) {
 	return facts, tokens
 }
 
-func (b *shellEvidenceBudget) visitArgv(facts []shellWordFact, tokens []string, depth int) {
+func (b *shellEvidenceBudget) visitArgv(ctx context.Context, facts []shellWordFact, tokens []string, depth int) {
 	if len(tokens) == 0 {
 		return
 	}
@@ -258,8 +257,8 @@ func (b *shellEvidenceBudget) visitArgv(facts []shellWordFact, tokens []string, 
 		b.referencedInputs++
 	}
 	b.visitRoleArguments(command, args)
-	b.visitPayload(command, tokens[i:], depth)
-	b.visitLauncher(command, facts[i:], tokens[i:], depth)
+	b.visitPayload(ctx, command, tokens[i:], depth)
+	b.visitLauncher(ctx, command, facts[i:], tokens[i:], depth)
 }
 
 func anyUnknown(facts []shellWordFact) bool {
@@ -348,7 +347,7 @@ func payloadFlag(command, flag string) bool {
 	}
 }
 
-func (b *shellEvidenceBudget) visitPayload(command string, tokens []string, depth int) {
+func (b *shellEvidenceBudget) visitPayload(ctx context.Context, command string, tokens []string, depth int) {
 	switch command {
 	case "ssh":
 		if payload, ok := extractSSHRemoteCommand(tokens, 0); ok {
@@ -356,7 +355,7 @@ func (b *shellEvidenceBudget) visitPayload(command string, tokens []string, dept
 				b.evidence.Merge(incompleteEvidence(EvidenceDynamicPayload))
 				return
 			}
-			b.visitScript(payload, depth+1)
+			b.visitScript(ctx, payload, depth+1)
 		}
 	case "zsh", "ksh", "fish":
 		if _, ok := extractBashCInner(tokens, 0); ok {
@@ -364,17 +363,17 @@ func (b *shellEvidenceBudget) visitPayload(command string, tokens []string, dept
 		}
 	case "bash", "sh", "dash":
 		if payload, ok := extractBashCInner(tokens, 0); ok && !strings.ContainsRune(payload, 0) {
-			b.visitScript(payload, depth+1)
+			b.visitScript(ctx, payload, depth+1)
 		}
 	case "eval":
 		payload := strings.Join(tokens[1:], " ")
 		if payload != "" && !strings.ContainsRune(payload, 0) {
-			b.visitScript(payload, depth+1)
+			b.visitScript(ctx, payload, depth+1)
 		}
 	}
 }
 
-func (b *shellEvidenceBudget) visitLauncher(command string, facts []shellWordFact, tokens []string, depth int) {
+func (b *shellEvidenceBudget) visitLauncher(ctx context.Context, command string, facts []shellWordFact, tokens []string, depth int) {
 	if depth >= maxRecursionDepth {
 		return
 	}
@@ -388,7 +387,7 @@ func (b *shellEvidenceBudget) visitLauncher(command string, facts []shellWordFac
 				b.evidence.Merge(incompleteEvidence(EvidenceDynamicContext))
 			}
 			childFacts, childTokens := placeholderArgv(facts[r.start:r.end], tokens[r.start:r.end], "{}")
-			b.visitArgv(childFacts, childTokens, depth+1)
+			b.visitArgv(ctx, childFacts, childTokens, depth+1)
 		}
 		return
 	}
@@ -407,7 +406,7 @@ func (b *shellEvidenceBudget) visitLauncher(command string, facts []shellWordFac
 		if strings.ContainsRune(payload, 0) {
 			b.evidence.Merge(incompleteEvidence(EvidenceDynamicPayload))
 		} else {
-			b.visitScript(payload, depth+1)
+			b.visitScript(ctx, payload, depth+1)
 		}
 		return
 	}
@@ -418,7 +417,7 @@ func (b *shellEvidenceBudget) visitLauncher(command string, facts []shellWordFac
 			childFacts = append(childFacts, shellWordFact{})
 			childTokens = append(childTokens, "\x00")
 		}
-		b.visitArgv(childFacts, childTokens, depth+1)
+		b.visitArgv(ctx, childFacts, childTokens, depth+1)
 	}
 }
 
@@ -511,7 +510,7 @@ func containerSubcommand(args []string, valueFlags map[string]bool) int {
 // The input to a shell/interpreter without a script or inline-code operand
 // is executable content, not a normal data argument. Only static heredoc
 // bodies currently have a corresponding legacy body classifier.
-func (b *shellEvidenceBudget) visitStdinCode(stmt *syntax.Stmt, depth int) {
+func (b *shellEvidenceBudget) visitStdinCode(ctx context.Context, stmt *syntax.Stmt, depth int) {
 	receiver := stdinReceiver(stmt)
 	if receiver == "" {
 		return
@@ -529,7 +528,7 @@ func (b *shellEvidenceBudget) visitStdinCode(stmt *syntax.Stmt, depth int) {
 			}
 			switch receiver {
 			case "bash", "sh", "dash":
-				b.visitScript(body, depth+1)
+				b.visitScript(ctx, body, depth+1)
 			case "python", "python2", "python3":
 				b.extractedBytes += len(body)
 			default:

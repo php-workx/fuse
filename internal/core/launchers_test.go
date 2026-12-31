@@ -50,12 +50,12 @@ func TestSkipTimeAndExecArgs_ExplicitValuesAndExhaustion(t *testing.T) {
 func TestAppendInnerCommand_RecursionLimitAndFailurePropagation(t *testing.T) {
 	var result ClassifiedCommand
 	inner := "bash -c 'git reset --hard'"
-	appendInnerCommand(&result, inner, maxRecursionDepth, true)
+	appendInnerCommand(t.Context(), &result, inner, maxRecursionDepth, true)
 	if !reflect.DeepEqual(result.Inner, []string{inner}) {
 		t.Fatalf("recursion limit must retain only inner command: %+v", result.Inner)
 	}
 	result = ClassifiedCommand{}
-	appendInnerCommand(&result, "bash -c", 0, true)
+	appendInnerCommand(t.Context(), &result, "bash -c", 0, true)
 	if !result.ExtractionFailed {
 		t.Fatal("nested extraction failure must propagate")
 	}

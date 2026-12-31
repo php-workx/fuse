@@ -56,12 +56,12 @@ func BenchmarkTrackB2CommonClassification(b *testing.B) {
 func BenchmarkTrackB2CancelledClassification(b *testing.B) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	req := core.ShellRequest{RawCommand: "bash ./fixture.sh", Cwd: b.TempDir(), Context: ctx}
+	req := core.ShellRequest{RawCommand: "bash ./fixture.sh", Cwd: b.TempDir()}
 	ev := policy.NewEvaluator(nil)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := core.Classify(req, ev); err != nil {
+		if _, err := core.ClassifyContext(ctx, req, ev); err != nil {
 			b.Fatal(err)
 		}
 	}

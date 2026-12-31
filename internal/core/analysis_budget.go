@@ -28,7 +28,6 @@ var (
 // including repeated reads and recursive normalized branches.
 type analysisRun struct {
 	inputDigests                []InputDigest
-	ctx                         context.Context
 	rawCommand                  string
 	rawEvidence                 AnalysisEvidence
 	textBytes, reads, roleNodes int
@@ -36,12 +35,12 @@ type analysisRun struct {
 	limited                     bool
 }
 
-func (r *analysisRun) exhausted() bool {
-	return r.limited || (r.ctx != nil && r.ctx.Err() != nil)
+func (r *analysisRun) exhausted(ctx context.Context) bool {
+	return r.limited || ctx.Err() != nil
 }
 
-func (r *analysisRun) consumeText(text string) bool {
-	if r.exhausted() {
+func (r *analysisRun) consumeText(ctx context.Context, text string) bool {
+	if r.exhausted(ctx) {
 		return false
 	}
 	r.textBytes += len(text)
@@ -49,8 +48,8 @@ func (r *analysisRun) consumeText(text string) bool {
 	return !r.limited
 }
 
-func (r *analysisRun) consumeRead() bool {
-	if r.exhausted() {
+func (r *analysisRun) consumeRead(ctx context.Context) bool {
+	if r.exhausted(ctx) {
 		return false
 	}
 	r.reads++
@@ -58,8 +57,8 @@ func (r *analysisRun) consumeRead() bool {
 	return !r.limited
 }
 
-func (r *analysisRun) canHashSize(size, perFileLimit int64) bool {
-	if r.exhausted() {
+func (r *analysisRun) canHashSize(ctx context.Context, size, perFileLimit int64) bool {
+	if r.exhausted(ctx) {
 		return false
 	}
 	if size < 0 || size > perFileLimit || size > maxAnalysisHashedBytes-r.hashBytes {
@@ -74,11 +73,11 @@ type budgetHashReader struct {
 	run    *analysisRun
 }
 
-func (r budgetHashReader) Read(p []byte) (int, error) {
+func (r budgetHashReader) read(ctx context.Context, p []byte) (int, error) {
 	if r.reader.N == 0 {
 		return 0, io.EOF
 	}
-	if r.run.exhausted() {
+	if r.run.exhausted(ctx) {
 		return 0, errAnalysisBudget
 	}
 	remaining := maxAnalysisHashedBytes - r.run.hashBytes
@@ -94,6 +93,10 @@ func (r budgetHashReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(p []byte) (int, error) { return f(p) }
+
 func sameObservedFile(before, after os.FileInfo) bool {
 	return os.SameFile(before, after) && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) && after.Mode().IsRegular()
 }
@@ -101,8 +104,8 @@ func sameObservedFile(before, after os.FileInfo) bool {
 // A digest certifies all observed file bytes or nothing. The scan buffer is
 // separately capped; the rest of the known-size file is streamed into the hash.
 // No hash is returned when cancellation, the byte budget, or metadata checks fail.
-func hashBoundedFile(path string, info os.FileInfo, scanLimit int64, run *analysisRun) ([]byte, string, error) {
-	if run.exhausted() {
+func hashBoundedFile(ctx context.Context, path string, info os.FileInfo, scanLimit int64, run *analysisRun) ([]byte, string, error) {
+	if run.exhausted(ctx) {
 		return nil, "", errAnalysisBudget
 	}
 	f, err := os.Open(path)
@@ -118,7 +121,8 @@ func hashBoundedFile(path string, info os.FileInfo, scanLimit int64, run *analys
 		return nil, "", errAnalysisInputChanged
 	}
 	limited := &io.LimitedReader{R: f, N: info.Size()}
-	reader := budgetHashReader{reader: limited, run: run}
+	budgetReader := budgetHashReader{reader: limited, run: run}
+	reader := readFunc(func(p []byte) (int, error) { return budgetReader.read(ctx, p) })
 	hasher := sha256.New()
 	content, err := io.ReadAll(io.LimitReader(io.TeeReader(reader, hasher), scanLimit))
 	if err != nil {
@@ -129,7 +133,7 @@ func hashBoundedFile(path string, info os.FileInfo, scanLimit int64, run *analys
 			return nil, "", err
 		}
 	}
-	if run.exhausted() {
+	if run.exhausted(ctx) {
 		return nil, "", errAnalysisBudget
 	}
 	latest, err := f.Stat()

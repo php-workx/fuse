@@ -1,7 +1,6 @@
 package core
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -55,7 +54,6 @@ type BuiltinMatch struct {
 
 // ShellRequest represents an incoming command to classify.
 type ShellRequest struct {
-	Context    context.Context // optional cancellation for bounded analysis
 	RawCommand string
 	Cwd        string
 	Source     string

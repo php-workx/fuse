@@ -21,7 +21,7 @@ func TestBinaryTOFUBoundedIdentityChangeAttempts(t *testing.T) {
 	}
 	tofu := NewBinaryTOFUWithInterpreter(func(string) bool { return true })
 	attempts := 0
-	decision, _ := tofu.verifyWithBudget(original, &analysisRun{}, func(string) (os.FileInfo, error) {
+	decision, _ := tofu.verifyWithBudget(t.Context(), original, &analysisRun{}, func(string) (os.FileInfo, error) {
 		attempts++
 		// A different real inode simulates a path replaced between stat and open.
 		return os.Stat(replacement)
@@ -42,7 +42,7 @@ func TestFullDigestRetainedAndAggregateHashBudgetEnforced(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := &analysisRun{hashBytes: maxAnalysisHashedBytes - int64(len(data))*2 + 1}
-	inspection, err := inspectFileWithBudget(path, 4, run)
+	inspection, err := inspectFileWithBudget(t.Context(), path, 4, run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,11 +50,11 @@ func TestFullDigestRetainedAndAggregateHashBudgetEnforced(t *testing.T) {
 	if inspection.Hash != hex.EncodeToString(digest[:]) || !inspection.Truncated || run.hashBytes != maxAnalysisHashedBytes-int64(len(data))+1 {
 		t.Fatalf("complete digest or aggregate byte accounting incorrect: %+v", inspection)
 	}
-	second, err := inspectFileWithBudget(path, 4, run)
+	second, err := inspectFileWithBudget(t.Context(), path, 4, run)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.Hash != "" || second.Evidence.Status != AnalysisIncomplete || second.Evidence.Floor() != DecisionApproval || !run.exhausted() {
+	if second.Hash != "" || second.Evidence.Status != AnalysisIncomplete || second.Evidence.Floor() != DecisionApproval || !run.exhausted(t.Context()) {
 		t.Fatalf("aggregate hash budget did not stop subsequent full digest: %+v", second)
 	}
 }
@@ -71,14 +71,14 @@ func TestHashReaderCancellationBetweenReads(t *testing.T) {
 	defer func() { _ = file.Close() }()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	run := &analysisRun{ctx: ctx}
+	run := &analysisRun{}
 	reader := budgetHashReader{reader: &io.LimitedReader{R: file, N: 6}, run: run}
 	buf := make([]byte, 3)
-	if n, err := reader.Read(buf); n != 3 || err != nil {
+	if n, err := reader.read(ctx, buf); n != 3 || err != nil {
 		t.Fatalf("first read: %d %v", n, err)
 	}
 	cancel()
-	if n, err := reader.Read(buf); n != 0 || !errors.Is(err, errAnalysisBudget) || run.hashBytes != 3 {
+	if n, err := reader.read(ctx, buf); n != 0 || !errors.Is(err, errAnalysisBudget) || run.hashBytes != 3 {
 		t.Fatalf("read proceeded after cancellation: bytes=%d error=%v total=%d", n, err, run.hashBytes)
 	}
 }
@@ -93,7 +93,7 @@ func TestBinaryTOFUCacheRetainsUnchangedInode(t *testing.T) {
 		t.Fatalf("first verification: %s", d)
 	}
 	run := &analysisRun{}
-	if d, _ := tofu.verifyWithBudget(path, run, os.Stat); d != "" {
+	if d, _ := tofu.verifyWithBudget(t.Context(), path, run, os.Stat); d != "" {
 		t.Fatalf("cached verification: %s", d)
 	}
 	if run.hashBytes != 0 {

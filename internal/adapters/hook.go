@@ -262,7 +262,6 @@ func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, snap
 
 	// Classify the command.
 	shellReq := core.ShellRequest{
-		Context:    ctx,
 		RawCommand: input.Command,
 		Cwd:        req.Cwd,
 		Source:     "hook",
@@ -270,7 +269,7 @@ func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, snap
 		URLPolicy:  snapshot.URLs,
 	}
 
-	result, err := core.Classify(shellReq, snapshot.Evaluator)
+	result, err := core.ClassifyContext(ctx, shellReq, snapshot.Evaluator)
 	if err != nil {
 		slog.Error("classification error", "error", err)
 		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Classification error. Do not retry this exact command. Ask the user for guidance.")

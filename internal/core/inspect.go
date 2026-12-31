@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -31,11 +32,11 @@ type FileInspection struct {
 // patterns based on the file extension. If maxBytes <= 0, DefaultMaxBytes is
 // used. Symlinks are resolved before reading.
 func InspectFile(path string, maxBytes int64) (*FileInspection, error) {
-	return inspectFileWithBudget(path, maxBytes, &analysisRun{})
+	return inspectFileWithBudget(context.Background(), path, maxBytes, &analysisRun{})
 }
 
-func inspectFileWithBudget(path string, maxBytes int64, run *analysisRun) (*FileInspection, error) {
-	if run.exhausted() {
+func inspectFileWithBudget(ctx context.Context, path string, maxBytes int64, run *analysisRun) (*FileInspection, error) {
+	if run.exhausted(ctx) {
 		return limitedFileInspection(path, 0, EvidenceBudgetExhausted), nil
 	}
 	if maxBytes <= 0 {
@@ -86,10 +87,10 @@ func inspectFileWithBudget(path string, maxBytes int64, run *analysisRun) (*File
 	result.Truncated = truncated
 
 	// 4. Require the complete digest, within byte and cancellation limits.
-	if !run.canHashSize(info.Size(), maxReferencedFileHashBytes) {
+	if !run.canHashSize(ctx, info.Size(), maxReferencedFileHashBytes) {
 		return limitedFileInspection(resolved, info.Size(), EvidenceBudgetExhausted), nil
 	}
-	content, hash, err := hashBoundedFile(resolved, info, maxBytes, run)
+	content, hash, err := hashBoundedFile(ctx, resolved, info, maxBytes, run)
 	if errors.Is(err, errAnalysisBudget) {
 		return limitedFileInspection(resolved, info.Size(), EvidenceBudgetExhausted), nil
 	}
@@ -106,7 +107,7 @@ func inspectFileWithBudget(path string, maxBytes int64, run *analysisRun) (*File
 	if !sameObservedFile(info, latest) {
 		return limitedFileInspection(resolved, info.Size(), EvidenceInspectionUnavailable), nil
 	}
-	if run.exhausted() {
+	if run.exhausted(ctx) {
 		return limitedFileInspection(resolved, info.Size(), EvidenceBudgetExhausted), nil
 	}
 	result.Hash = hash

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"slices"
 	"strings"
 )
@@ -138,7 +139,7 @@ var launcherSpecs = map[string]launcherSpec{
 // handleLauncher extracts the command run by a known launcher, or the git
 // subcommand when global options precede it. Returns true if the result was
 // fully resolved (caller should return immediately).
-func handleLauncher(tokens []string, i, depth int, firstToken string, result *ClassifiedCommand) bool {
+func handleLauncher(ctx context.Context, tokens []string, i, depth int, firstToken string, result *ClassifiedCommand) bool {
 	var innerCmd string
 	var ok bool
 	spec, isLauncher := launcherSpecs[firstToken]
@@ -156,7 +157,7 @@ func handleLauncher(tokens []string, i, depth int, firstToken string, result *Cl
 		return false
 	}
 	result.Outer = strings.Join(append([]string{firstToken}, tokens[i+1:]...), " ")
-	appendInnerCommand(result, innerCmd, depth, true)
+	appendInnerCommand(ctx, result, innerCmd, depth, true)
 	if spec.escalate {
 		result.EscalateClassification = true
 	}
@@ -328,12 +329,12 @@ func gitCommandWithoutGlobalOptions(tokens []string, i int) (string, bool) {
 // appendInnerCommand records innerCmd as an inner command and, within the
 // recursion limit, the commands it contains: its compound parts (a; b, (a)),
 // each part's normalized form, and the commands nested inside each part.
-func appendInnerCommand(result *ClassifiedCommand, innerCmd string, depth int, propagateFailure bool) {
+func appendInnerCommand(ctx context.Context, result *ClassifiedCommand, innerCmd string, depth int, propagateFailure bool) {
 	result.Inner = append(result.Inner, innerCmd)
 	if result.budget == nil {
 		result.budget = &analysisRun{}
 	}
-	if depth >= maxRecursionDepth || !result.budget.consumeText(innerCmd) {
+	if depth >= maxRecursionDepth || !result.budget.consumeText(ctx, innerCmd) {
 		result.Evidence.Merge(incompleteEvidence(EvidenceBudgetExhausted))
 		return
 	}
@@ -345,7 +346,7 @@ func appendInnerCommand(result *ClassifiedCommand, innerCmd string, depth int, p
 		result.Inner = append(result.Inner, split...)
 	}
 	for _, part := range parts {
-		inner := classificationNormalizeRecursive(part, depth+1, result.budget)
+		inner := classificationNormalizeRecursive(ctx, part, depth+1, result.budget)
 		result.Evidence.Merge(inner.Evidence)
 		if inner.ExtractionFailed {
 			result.Evidence.Merge(incompleteEvidence(EvidenceWrapperIncomplete))

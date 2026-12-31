@@ -88,7 +88,7 @@ func TestShellEvidenceCancellationAndInspectionBudget(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cwd, "fixture.sh"), []byte("printf '%s' fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r, err := core.Classify(core.ShellRequest{Context: ctx, RawCommand: "bash ./fixture.sh", Cwd: cwd}, ev)
+	r, err := core.ClassifyContext(ctx, core.ShellRequest{RawCommand: "bash ./fixture.sh", Cwd: cwd}, ev)
 	if err != nil {
 		t.Fatal(err)
 	}

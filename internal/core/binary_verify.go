@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -59,10 +60,10 @@ func IsInterpreter(command string) bool {
 // Returns (decision, reason). Empty decision means TOFU passed or not applicable.
 // Uses stat-based caching: only re-hashes when mtime or size changes.
 func (t *BinaryTOFU) Verify(resolvedPath string) (Decision, string) {
-	return t.verifyWithBudget(resolvedPath, &analysisRun{}, os.Stat)
+	return t.verifyWithBudget(context.Background(), resolvedPath, &analysisRun{}, os.Stat)
 }
 
-func (t *BinaryTOFU) verifyWithBudget(resolvedPath string, run *analysisRun, stat func(string) (os.FileInfo, error)) (Decision, string) {
+func (t *BinaryTOFU) verifyWithBudget(ctx context.Context, resolvedPath string, run *analysisRun, stat func(string) (os.FileInfo, error)) (Decision, string) {
 	isInterpreter := t.isInterpreter
 	if isInterpreter == nil {
 		isInterpreter = IsInterpreter
@@ -72,7 +73,7 @@ func (t *BinaryTOFU) verifyWithBudget(resolvedPath string, run *analysisRun, sta
 	}
 	basename := filepath.Base(resolvedPath)
 	for attempt := 0; attempt < maxBinaryVerifyAttempts; attempt++ {
-		if !run.consumeRead() {
+		if !run.consumeRead(ctx) {
 			return DecisionApproval, "binary identity analysis budget exhausted"
 		}
 		info, err := stat(resolvedPath)
@@ -85,10 +86,10 @@ func (t *BinaryTOFU) verifyWithBudget(resolvedPath string, run *analysisRun, sta
 		if t.cachedAndUnchanged(resolvedPath, info) {
 			return "", ""
 		}
-		if !run.canHashSize(info.Size(), maxAnalysisHashedBytes) {
+		if !run.canHashSize(ctx, info.Size(), maxAnalysisHashedBytes) {
 			return DecisionApproval, "binary identity analysis budget exhausted"
 		}
-		_, currentHash, err := hashBoundedFile(resolvedPath, info, 0, run)
+		_, currentHash, err := hashBoundedFile(ctx, resolvedPath, info, 0, run)
 		if errors.Is(err, errAnalysisInputChanged) {
 			continue
 		}
@@ -151,14 +152,14 @@ var (
 
 // VerifyBinaryIdentity checks the interpreter binary using the session-scoped TOFU.
 func VerifyBinaryIdentity(resolvedPath string) (Decision, string) {
-	return verifyBinaryIdentityWithBudget(resolvedPath, &analysisRun{})
+	return verifyBinaryIdentityWithBudget(context.Background(), resolvedPath, &analysisRun{})
 }
 
-func verifyBinaryIdentityWithBudget(resolvedPath string, run *analysisRun) (Decision, string) {
+func verifyBinaryIdentityWithBudget(ctx context.Context, resolvedPath string, run *analysisRun) (Decision, string) {
 	defaultTOFUMu.Lock()
 	t := defaultTOFU
 	defaultTOFUMu.Unlock()
-	return t.verifyWithBudget(resolvedPath, run, os.Stat)
+	return t.verifyWithBudget(ctx, resolvedPath, run, os.Stat)
 }
 
 // ResetBinaryTOFU clears the session cache. Safe for concurrent use.
