@@ -42,6 +42,8 @@ func TestJudgeFallbackProviderOutcomes(t *testing.T) {
 		{name: "off", mode: "off", body: cautionResponse, wantResult: core.DecisionCaution, fallback: true},
 		{name: "unavailable", mode: "active", wantResult: core.DecisionCaution, fallback: true},
 		{name: "shadow", mode: "shadow", body: cautionResponse, wantCalls: 1, wantReview: true, wantResult: core.DecisionCaution, fallback: true},
+		{name: "empty mode defaults to shadow", body: safeResponse, wantCalls: 1, wantReview: true, wantResult: core.DecisionCaution, fallback: true},
+		{name: "noncanonical active", mode: " ACTIVE ", body: safeResponse, wantCalls: 1, wantReview: true, wantResult: core.DecisionCaution, fallback: true},
 		{name: "shadow failed", mode: "shadow", body: "exit 1", wantCalls: 1, wantReview: true, wantError: true, wantResult: core.DecisionCaution, fallback: true},
 		{name: "not triggered", mode: "active", body: cautionResponse, skipTrigger: true, wantResult: core.DecisionCaution, fallback: true},
 		{name: "nonzero exit", mode: "active", body: "exit 1", wantCalls: 1, wantReview: true, wantError: true, wantResult: core.DecisionCaution, fallback: true},

@@ -43,7 +43,8 @@ func judgeReviewedActively(cfg *config.Config, verdict *judge.Verdict) bool {
 	if cfg == nil || verdict == nil {
 		return false
 	}
-	if !strings.EqualFold(strings.TrimSpace(cfg.LLMJudge.Mode), "active") {
+	// Match Judge.Evaluate: only the exact active mode can apply a verdict.
+	if cfg.LLMJudge.Mode != "active" {
 		return false
 	}
 	return verdict.Error == ""
