@@ -36,7 +36,14 @@ Uninspected interpreter input (including streams and here-strings) requires
 approval. A static shell or supported Python heredoc can be inspected;
 an unquoted heredoc containing runtime expansion cannot certify the eventual
 executable text. A process-substitution destination is not automatically an
-unknown filesystem target: its receiver command is analyzed separately.
+unknown filesystem target: its receiver command is analyzed separately. Relative
+file output destinations on a single outer simple command use the existing
+protected-path and symlink-aware output checks when the request cwd is an
+existing absolute directory. This holds regardless of the executable or data
+receiver. Unknown cwd and nested/compound relative redirects without proven
+local context are incomplete; numeric descriptor duplication, movement and
+closure are not file destinations. Absolute lexical redirect protection and
+inert-output role handling remain independent.
 Some existing normalized-text rules still overmatch inert quoted data;
 the role evidence does not remove a pre-existing protective rule.
 
