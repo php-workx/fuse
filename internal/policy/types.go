@@ -33,13 +33,14 @@ type HardcodedRule struct {
 // BuiltinRule represents a built-in preset rule that ships with fuse.
 // Rules are tagged for progressive activation and user-level enable/disable.
 type BuiltinRule struct {
-	ID        string
-	Pattern   *regexp.Regexp
-	Action    core.Decision
-	Reason    string
-	Tags      []string          // e.g. ["aws", "cloud", "s3"] — for filtering and progressive activation
-	Keywords  []string          // fast substring pre-filter; regex only runs if a keyword is found
-	Predicate func(string) bool // optional additional check; nil means pattern-only
+	TargetRule bool // AST-owned filesystem intent, evaluated independently of regex matching
+	ID         string
+	Pattern    *regexp.Regexp
+	Action     core.Decision
+	Reason     string
+	Tags       []string          // e.g. ["aws", "cloud", "s3"] — for filtering and progressive activation
+	Keywords   []string          // fast substring pre-filter; regex only runs if a keyword is found
+	Predicate  func(string) bool // optional additional check; nil means pattern-only
 }
 
 // BuiltinRules is populated by init() in builtins_*.go files.
@@ -48,6 +49,7 @@ var BuiltinRules []BuiltinRule
 // RuleIndex enables progressive rule activation: only evaluate rules whose
 // keywords appear in the command. Built once at NewEvaluator time.
 type RuleIndex struct {
+	targetRules map[string]int
 	// keywordToRules maps each keyword to the indices of rules that use it.
 	keywordToRules map[string][]int
 	// noKeywordRules are rule indices with no keywords (always evaluated).
@@ -58,8 +60,12 @@ type RuleIndex struct {
 func BuildRuleIndex(rules []BuiltinRule) *RuleIndex {
 	idx := &RuleIndex{
 		keywordToRules: make(map[string][]int),
+		targetRules:    make(map[string]int),
 	}
 	for i, r := range rules {
+		if r.TargetRule {
+			idx.targetRules[r.ID] = i
+		}
 		if len(r.Keywords) == 0 {
 			idx.noKeywordRules = append(idx.noKeywordRules, i)
 		} else {
@@ -125,35 +131,86 @@ func EvaluateBuiltins(
 	tagOverrides map[string]TagOverrideMode,
 	index *RuleIndex,
 ) *core.BuiltinMatch {
-	candidates := index.CandidateRules(classNorm)
+	best, dryRun := evaluateBuiltinMatches(classNorm, classNorm, disabledIDs, disabledTags, tagOverrides, index)
+	if best != nil {
+		return best
+	}
+	if len(dryRun) > 0 {
+		return &dryRun[0]
+	}
+	return nil
+}
 
-	for _, i := range candidates {
+// evaluateBuiltinMatches keeps legacy first-match behavior for ordinary rules.
+// AST-owned target rules each retain their own enabling and dry-run mode.
+func evaluateBuiltinMatches(
+	sanitized, targetArgv string,
+	disabledIDs, disabledTags map[string]bool,
+	tagOverrides map[string]TagOverrideMode, index *RuleIndex,
+) (*core.BuiltinMatch, []core.BuiltinMatch) {
+	var best *core.BuiltinMatch
+	var dryRun []core.BuiltinMatch
+	collect := func(match *core.BuiltinMatch) {
+		if match == nil {
+			return
+		}
+		if match.DryRun {
+			dryRun = append(dryRun, *match)
+			return
+		}
+		if best == nil || core.DecisionSeverity(match.Decision) > core.DecisionSeverity(best.Decision) {
+			best = match
+		}
+	}
+	collect(firstOrdinaryBuiltin(sanitized, disabledIDs, disabledTags, tagOverrides, index))
+	for _, id := range core.FilesystemTargetRules(targetArgv) {
+		if i, ok := index.targetRules[id]; ok {
+			collect(configuredBuiltin(&BuiltinRules[i], disabledIDs, disabledTags, tagOverrides))
+		}
+	}
+	return best, dryRun
+}
+
+func firstOrdinaryBuiltin(
+	sanitized string, disabledIDs, disabledTags map[string]bool,
+	tagOverrides map[string]TagOverrideMode, index *RuleIndex,
+) *core.BuiltinMatch {
+	for _, i := range index.CandidateRules(sanitized) {
 		r := &BuiltinRules[i]
-		if disabledIDs[r.ID] {
+		if r.TargetRule {
 			continue
 		}
-		if isTagDisabled(r.Tags, disabledTags) {
-			continue
-		}
-		// Check tag override — disabled overrides skip entirely.
-		mode, explicit := effectiveTagMode(r.Tags, tagOverrides)
+		mode, explicit := builtinMode(r, disabledIDs, disabledTags, tagOverrides)
 		if mode == TagOverrideDisabled {
 			continue
 		}
-		if r.Pattern.MatchString(classNorm) {
-			if r.Predicate != nil && !r.Predicate(classNorm) {
-				continue
-			}
-			return &core.BuiltinMatch{
-				Decision:            r.Action,
-				Reason:              r.Reason,
-				RuleID:              r.ID,
-				DryRun:              mode == TagOverrideDryRun,
-				TagOverrideEnforced: explicit && mode == TagOverrideEnabled,
-			}
+		if r.Pattern.MatchString(sanitized) && (r.Predicate == nil || r.Predicate(sanitized)) {
+			return builtinMatch(r, mode, explicit)
 		}
 	}
-	return nil // no match
+	return nil
+}
+
+func configuredBuiltin(r *BuiltinRule, disabledIDs, disabledTags map[string]bool, tagOverrides map[string]TagOverrideMode) *core.BuiltinMatch {
+	mode, explicit := builtinMode(r, disabledIDs, disabledTags, tagOverrides)
+	if mode == TagOverrideDisabled {
+		return nil
+	}
+	return builtinMatch(r, mode, explicit)
+}
+
+func builtinMode(r *BuiltinRule, disabledIDs, disabledTags map[string]bool, tagOverrides map[string]TagOverrideMode) (TagOverrideMode, bool) {
+	if disabledIDs[r.ID] || isTagDisabled(r.Tags, disabledTags) {
+		return TagOverrideDisabled, false
+	}
+	return effectiveTagMode(r.Tags, tagOverrides)
+}
+
+func builtinMatch(r *BuiltinRule, mode TagOverrideMode, explicit bool) *core.BuiltinMatch {
+	return &core.BuiltinMatch{
+		Decision: r.Action, Reason: r.Reason, RuleID: r.ID, DryRun: mode == TagOverrideDryRun,
+		TagOverrideEnforced: explicit && mode == TagOverrideEnabled,
+	}
 }
 
 // effectiveTagMode determines the enforcement mode for a rule based on its tags.

@@ -1340,25 +1340,40 @@ func evaluatePolicyRules(
 	}
 
 	// Layer 3: Built-in preset rules.
-	if match := evaluator.EvaluateBuiltins(sanitized); match != nil {
-		if match.DryRun {
-			dryRunMatches = append(dryRunMatches, *match)
-		} else {
-			if isInspectTriggerRule(match.RuleID) && fileInspection != nil {
-				return policyResult{
-					decision: fileInspection.Decision, reason: fileInspection.Reason,
-					dryRunMatches: dryRunMatches, tagOverrideEnforced: match.TagOverrideEnforced,
-					failClosed: inspectionIsFailClosed(fileInspection), matched: true, evidence: fileInspectionEvidence(fileInspection),
-				}
-			}
+	match, dryRun := builtinPolicyMatches(evaluator, sanitized, cmd)
+	dryRunMatches = append(dryRunMatches, dryRun...)
+	if match != nil {
+		if isInspectTriggerRule(match.RuleID) && fileInspection != nil {
 			return policyResult{
-				decision: match.Decision, reason: match.Reason, ruleID: match.RuleID,
-				dryRunMatches: dryRunMatches, tagOverrideEnforced: match.TagOverrideEnforced, matched: true, evidence: completedEvidence(EvidenceBuiltinRule),
+				decision: fileInspection.Decision, reason: fileInspection.Reason,
+				dryRunMatches: dryRunMatches, tagOverrideEnforced: match.TagOverrideEnforced,
+				failClosed: inspectionIsFailClosed(fileInspection), matched: true, evidence: fileInspectionEvidence(fileInspection),
 			}
+		}
+		return policyResult{
+			decision: match.Decision, reason: match.Reason, ruleID: match.RuleID,
+			dryRunMatches: dryRunMatches, tagOverrideEnforced: match.TagOverrideEnforced, matched: true, evidence: completedEvidence(EvidenceBuiltinRule),
 		}
 	}
 
 	return policyResult{dryRunMatches: dryRunMatches}
+}
+
+// Specialized evaluators may provide independent AST target matches without
+// changing the legacy evaluator contract used by other callers and tests.
+func builtinPolicyMatches(evaluator PolicyEvaluator, sanitized, targetArgv string) (*BuiltinMatch, []BuiltinMatch) {
+	if targetEvaluator, ok := evaluator.(interface {
+		EvaluateBuiltinMatches(string, string) (*BuiltinMatch, []BuiltinMatch)
+	}); ok {
+		return targetEvaluator.EvaluateBuiltinMatches(sanitized, targetArgv)
+	}
+	if match := evaluator.EvaluateBuiltins(sanitized); match != nil {
+		if match.DryRun {
+			return nil, []BuiltinMatch{*match}
+		}
+		return match, nil
+	}
+	return nil, nil
 }
 
 // classifyFallbackLayers checks safe commands, file inspection, inline scripts,
@@ -1427,6 +1442,13 @@ func classifyFallbackLayers(
 	if isSafePythonInline(cmd) {
 		return commandClassificationResult{
 			decision: DecisionSafe, reason: "safe Python inline (read-only modules)", dryRunMatches: dryRunMatches,
+			evidence: completedEvidence(EvidenceKnownSafe),
+		}
+	}
+
+	if assessment := assessTargetCommand(cmd); assessment.known {
+		return commandClassificationResult{
+			decision: DecisionSafe, reason: "known filesystem target command", dryRunMatches: dryRunMatches,
 			evidence: completedEvidence(EvidenceKnownSafe),
 		}
 	}

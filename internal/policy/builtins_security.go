@@ -254,12 +254,7 @@ func init() {
 			Action:  core.DecisionCaution,
 			Reason:  "wget POST (potential data exfiltration)",
 		},
-		{
-			ID:      "builtin:exfil:tar-create",
-			Pattern: regexp.MustCompile(`\btar\s+.*c[a-zA-Z]*f\s+.*\.(tar|gz|tgz|bz2|xz|zip)\b`),
-			Action:  core.DecisionCaution,
-			Reason:  "Creates archive (potential staging)",
-		},
+		targetBuiltin(core.TargetRuleArchiveCreate, core.DecisionCaution, "Creates or mutates archive (potential staging)"),
 		{
 			ID:      "builtin:exfil:zip-create",
 			Pattern: regexp.MustCompile(`\bzip\s+(-r\s+)?.*\.(zip)\b`),

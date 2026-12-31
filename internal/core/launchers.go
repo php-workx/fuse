@@ -23,16 +23,17 @@ const (
 
 // launcherSpec describes how a launcher lays out its arguments.
 type launcherSpec struct {
-	subcommands        []string        // required subcommand, e.g. "exec" or "run"; empty when none
-	valueFlags         map[string]bool // options that consume the following token
-	positionals        int             // operands before the command, e.g. flock FILE, chrt PRIORITY
-	untilDashDash      bool            // every token before "--" belongs to the launcher (mise exec TOOLS --)
-	requireCommandFlag bool            // the command only follows a commandFlags option (nix develop -c)
-	commandFlags       map[string]bool // option after which the remaining tokens are the command
-	shellFlags         map[string]bool // option whose value is a shell command string (su -c 'cmd')
-	shellOnly          bool            // only shellFlags carry a command; bare operands do not
-	noCommandFlags     map[string]bool // options meaning no command is launched (chrt -p PID)
-	escalate           bool            // runs the command as another user, like sudo
+	subcommands        []string                  // required subcommand, e.g. "exec" or "run"; empty when none
+	valueFlags         map[string]bool           // options that consume the following token
+	optionalValue      func(string, string) bool // option owns next token only for recognized literal values
+	positionals        int                       // operands before the command, e.g. flock FILE, chrt PRIORITY
+	untilDashDash      bool                      // every token before "--" belongs to the launcher (mise exec TOOLS --)
+	requireCommandFlag bool                      // the command only follows a commandFlags option (nix develop -c)
+	commandFlags       map[string]bool           // option after which the remaining tokens are the command
+	shellFlags         map[string]bool           // option whose value is a shell command string (su -c 'cmd')
+	shellOnly          bool                      // only shellFlags carry a command; bare operands do not
+	noCommandFlags     map[string]bool           // options meaning no command is launched (chrt -p PID)
+	escalate           bool                      // runs the command as another user, like sudo
 }
 
 // flagSet creates a set for launcher option lookups.
@@ -106,12 +107,18 @@ var launcherSpecs = map[string]launcherSpec{
 	"conda":      condaRunSpec,
 	"mamba":      condaRunSpec,
 	"micromamba": condaRunSpec,
-	"npx":        {valueFlags: flagSet("-p", launcherFlagPackage), shellFlags: flagSet("-c", "--call")},
-	"bunx":       {valueFlags: flagSet("-p", launcherFlagPackage)},
-	"pnpm":       {subcommands: []string{"exec", "dlx"}, valueFlags: flagSet("-C", "--dir", "--filter", "-F")},
-	"yarn":       {subcommands: []string{"exec", "dlx"}},
-	"dotenv":     {valueFlags: flagSet("-e", "-v", "-c")},
-	"dotenvx":    {subcommands: []string{"run"}, valueFlags: flagSet("-f", launcherFlagEnvFile, "-e", "--env", "--convention")},
+	"npm": {
+		subcommands:   []string{"exec"},
+		valueFlags:    flagSet("--package", "-w", "--workspace", "--script-shell", "--prefix", "--cache", "--registry"),
+		optionalValue: npmBooleanValue,
+		shellFlags:    flagSet("-c", "--call"),
+	},
+	"npx":     {valueFlags: flagSet("-p", launcherFlagPackage), shellFlags: flagSet("-c", "--call")},
+	"bunx":    {valueFlags: flagSet("-p", launcherFlagPackage)},
+	"pnpm":    {subcommands: []string{"exec", "dlx"}, valueFlags: flagSet("-C", "--dir", "--filter", "-F")},
+	"yarn":    {subcommands: []string{"exec", "dlx"}},
+	"dotenv":  {valueFlags: flagSet("-e", "-v", "-c")},
+	"dotenvx": {subcommands: []string{"run"}, valueFlags: flagSet("-f", launcherFlagEnvFile, "-e", "--env", "--convention")},
 	"doppler": {
 		subcommands: []string{"run"},
 		valueFlags:  flagSet("-p", launcherFlagProject, "-c", "--config", "--fallback", "--mount", "--mount-format", "--token"),
@@ -156,7 +163,7 @@ func handleLauncher(ctx context.Context, tokens []string, i, depth int, firstTok
 	if !ok {
 		return false
 	}
-	result.Outer = strings.Join(append([]string{firstToken}, tokens[i+1:]...), " ")
+	result.Outer = targetAwareArgv(append([]string{firstToken}, tokens[i+1:]...))
 	appendInnerCommand(ctx, result, innerCmd, depth, true)
 	if spec.escalate {
 		result.EscalateClassification = true
@@ -224,7 +231,7 @@ func launcherArgvStart(tokens []string, j int, spec launcherSpec) (int, bool) {
 		}
 		if strings.HasPrefix(t, "-") && len(t) > 1 {
 			j++
-			if spec.valueFlags[t] {
+			if spec.valueFlags[t] || launcherOptionalValue(spec, t, tokens[j:]) {
 				j++
 			}
 			continue
@@ -281,7 +288,7 @@ func launcherShellCommand(args []string, spec launcherSpec) (string, bool) {
 			return value, true
 		}
 		if strings.HasPrefix(t, "-") && len(t) > 1 {
-			if spec.valueFlags[t] {
+			if spec.valueFlags[t] || launcherOptionalValue(spec, t, args[k+1:]) {
 				k++
 			}
 			continue
@@ -297,11 +304,15 @@ func launcherShellCommand(args []string, spec launcherSpec) (string, bool) {
 	return "", false
 }
 
+func launcherOptionalValue(spec launcherSpec, flag string, remaining []string) bool {
+	return spec.optionalValue != nil && len(remaining) > 0 && spec.optionalValue(flag, remaining[0])
+}
+
 // joinLauncherArgs preserves token boundaries when the nested command is parsed again.
 func joinLauncherArgs(tokens []string) string {
 	quoted := make([]string, len(tokens))
 	for k, t := range tokens {
-		if strings.ContainsAny(t, " \t\n;|&()<>'\"\\`$*?[]{}~") {
+		if t == "" || strings.ContainsAny(t, " \t\n;|&()<>'\"\\`$*?[]{}~#") {
 			t = "'" + strings.ReplaceAll(t, "'", `'\''`) + "'"
 		}
 		quoted[k] = t

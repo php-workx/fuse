@@ -1,10 +1,11 @@
 package policy
 
 import (
-	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/php-workx/fuse/internal/core"
 )
 
 // HardcodedBlocked contains the non-overridable BLOCKED rules compiled into
@@ -88,25 +89,6 @@ func isWindowsCatastrophicTarget(cmd string) bool {
 	return false
 }
 
-// catastrophicPaths are top-level directories where rm -rf would be catastrophic.
-// Paths like /tmp/mydir, /var/folders/xxx, or /Users/dev/project are NOT catastrophic.
-var catastrophicPaths = map[string]bool{
-	"/":     true,
-	"/etc":  true,
-	"/usr":  true,
-	"/var":  true,
-	"/bin":  true,
-	"/sbin": true,
-	"/lib":  true,
-	"/boot": true,
-	"/root": true,
-	"/home": true,
-	"/opt":  true,
-	"/srv":  true,
-	"/sys":  true,
-	"/proc": true,
-}
-
 // isCatastrophicRmTarget returns true if any rm target path is catastrophic.
 // Matches: /*, ~, ~/, $VAR, or a top-level system directory.
 // Does NOT match specific subdirectories like /tmp/mydir or /var/folders/xxx.
@@ -129,8 +111,7 @@ func isCatastrophicRmTarget(cmd string) bool {
 			return true
 		}
 		// Clean the path and check against catastrophic list.
-		clean := path.Clean(f) // POSIX rm paths, including on Windows hosts
-		if catastrophicPaths[clean] {
+		if core.IsCatastrophicFilesystemPath(f) {
 			return true
 		}
 	}

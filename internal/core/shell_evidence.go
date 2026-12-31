@@ -265,6 +265,7 @@ func (b *shellEvidenceBudget) visitArgv(ctx context.Context, facts []shellWordFa
 	if possibleReferencedInput(command, args) || strings.Contains(facts[i].value, "/") {
 		b.referencedInputs++
 	}
+	b.evidence.Merge(assessTargetArgv(facts[i:], tokens[i:]).evidence)
 	b.visitRoleArguments(command, args)
 	b.visitPayload(ctx, command, tokens[i:], depth)
 	b.visitLauncher(ctx, command, facts[i:], tokens[i:], depth)

@@ -212,7 +212,7 @@ func classificationNormalizeRecursive(ctx context.Context, subCommand string, de
 	remaining := make([]string, 0, len(tokens)-i)
 	remaining = append(remaining, firstToken)
 	remaining = append(remaining, tokens[i+1:]...)
-	result.Outer = strings.Join(remaining, " ")
+	result.Outer = targetAwareArgv(remaining)
 
 	return result
 }
@@ -467,6 +467,7 @@ func tokenizeQuoteAware(s string) ([]string, bool) {
 	var tokens []string
 	var current strings.Builder
 	state := &quoteState{}
+	started := false
 
 	for idx := 0; idx < len(s); idx++ {
 		ch := s[idx]
@@ -474,19 +475,22 @@ func tokenizeQuoteAware(s string) ([]string, bool) {
 		switch action {
 		case charConsumed:
 			current.WriteByte(ch)
+			started = true
 		case charToggle:
-			// Quote toggled; character itself is not written.
+			// Quote toggled; even an empty quoted word is an argv operand.
+			started = true
 		case charWhitespace:
-			if current.Len() > 0 {
+			if started {
 				tokens = append(tokens, current.String())
 				current.Reset()
+				started = false
 			}
 		case charEscaped:
 			// Backslash consumed; nothing written yet.
 		}
 	}
 
-	if current.Len() > 0 {
+	if started {
 		tokens = append(tokens, current.String())
 	}
 
