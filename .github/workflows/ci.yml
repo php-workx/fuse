@@ -225,8 +225,9 @@ jobs:
         with:
           version: "v2.20.7"
           args: release --snapshot --clean --skip=publish
-        env:
-          HOMEBREW_TAP_GITHUB_TOKEN: ""
 
       - name: Check packages and run the installed binary
         run: bash scripts/smoke-release.sh dist
+
+      - name: Test Homebrew formula generation
+        run: bash scripts/test-homebrew-formula.sh dist/checksums.txt
