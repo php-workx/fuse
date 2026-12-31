@@ -71,13 +71,14 @@ func TestMCPClassify_DestructivePrefix(t *testing.T) {
 		{"terminate_process", "terminate_process"},
 		{"stop_server", "stop_server"},
 		{"kill_process", "kill_process"},
+		{"qualified uppercase action", "MCP__fixture__DELETE_ITEMS"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := ClassifyMCPTool(tt.toolName, nil)
-			if got != DecisionCaution {
-				t.Errorf("ClassifyMCPTool(%q, nil) = %q, want %q", tt.toolName, got, DecisionCaution)
+			if got != DecisionApproval {
+				t.Errorf("ClassifyMCPTool(%q, nil) = %q, want %q", tt.toolName, got, DecisionApproval)
 			}
 		})
 	}
@@ -255,8 +256,8 @@ func TestMCPClassify_NoArgs(t *testing.T) {
 
 	// Empty args map should also work.
 	got = ClassifyMCPTool("delete_resource", map[string]interface{}{})
-	if got != DecisionCaution {
-		t.Errorf("ClassifyMCPTool with empty args = %q, want %q", got, DecisionCaution)
+	if got != DecisionApproval {
+		t.Errorf("ClassifyMCPTool with empty args = %q, want %q", got, DecisionApproval)
 	}
 }
 

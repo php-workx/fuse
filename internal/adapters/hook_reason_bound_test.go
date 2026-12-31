@@ -65,7 +65,7 @@ func TestRunHook_NativeFileBlockedMessageIsBounded(t *testing.T) {
 func TestRunHook_MCPCautionMessageIsBounded(t *testing.T) {
 	enableHookForTest(t)
 
-	toolName := "mcp__srv__" + strings.Repeat("delete_", 7000) + "everything"
+	toolName := "mcp__srv__" + strings.Repeat("update_", 7000) + "everything"
 	stderr := &bytes.Buffer{}
 
 	exitCode := RunHook(strings.NewReader(hookInput(t, toolName, map[string]any{"path": "/"})), stderr)

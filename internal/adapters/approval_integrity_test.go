@@ -311,12 +311,17 @@ func c1LaunchProxy(t *testing.T, server string) <-chan c1MCPReply {
 
 func c1LaunchProxyArgs(t *testing.T, server string, args map[string]any) <-chan c1MCPReply {
 	t.Helper()
+	return c1LaunchProxyTool(t, server, c1ToolName, args)
+}
+
+func c1LaunchProxyTool(t *testing.T, server, tool string, args map[string]any) <-chan c1MCPReply {
+	t.Helper()
 	inReader, inWriter := io.Pipe()
 	outReader, outWriter := io.Pipe()
 	t.Cleanup(func() { _ = inWriter.Close(); _ = inReader.Close(); _ = outReader.Close(); _ = outWriter.Close() })
 	// Keep agent input open until response is read; an early EOF would shut down the proxy before forwarding.
 	done := make(chan c1MCPReply, 1)
-	payload, err := encodeJSONRPC(jsonRPCMessage{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]interface{}{"name": c1ToolName, "arguments": args}})
+	payload, err := encodeJSONRPC(jsonRPCMessage{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]interface{}{"name": tool, "arguments": args}})
 	if err != nil {
 		t.Fatal(err)
 	}

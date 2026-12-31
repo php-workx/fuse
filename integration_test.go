@@ -142,7 +142,7 @@ func TestIntegration_HookFlow_MCP(t *testing.T) {
 		}
 	})
 
-	t.Run("destructive MCP delete tool returns caution", func(t *testing.T) {
+	t.Run("destructive MCP delete tool requires approval without a judge", func(t *testing.T) {
 		t.Setenv("FUSE_NON_INTERACTIVE", "1")
 		t.Setenv("FUSE_HOOK_TIMEOUT", "3.5s") // short timeout for tests (must be > 3s)
 		input := `{"tool_name":"mcp__server__delete_database","tool_input":{"name":"prod"},"session_id":"integ-test","cwd":"/tmp"}`
@@ -150,12 +150,12 @@ func TestIntegration_HookFlow_MCP(t *testing.T) {
 		stderr := &bytes.Buffer{}
 
 		exitCode := adapters.RunHook(stdin, stderr)
-		if exitCode != 0 {
-			t.Errorf("expected exit code 0 for MCP delete CAUTION, got %d; stderr: %s", exitCode, stderr.String())
+		if exitCode != 2 {
+			t.Errorf("expected exit code 2 for MCP delete without approval, got %d; stderr: %s", exitCode, stderr.String())
 		}
 		stderrStr := stderr.String()
-		if !strings.Contains(stderrStr, "CAUTION") {
-			t.Errorf("expected CAUTION directive, got: %s", stderrStr)
+		if !strings.Contains(stderrStr, "fuse:PENDING_APPROVAL") {
+			t.Errorf("expected pending approval directive, got: %s", stderrStr)
 		}
 	})
 
