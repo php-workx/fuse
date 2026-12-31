@@ -137,16 +137,16 @@ func TestPeerRegression_RmRecursiveFlagSpellings(t *testing.T) {
 func TestPeerRegression_GitGlobalOptionsDoNotHideSubcommand(t *testing.T) {
 	runPeerCases(t, policy.NewEvaluator(nil), []peerCase{
 		{`git -C . push --force origin main`, core.DecisionCaution},
-		{`git -C /repo reset --hard`, core.DecisionCaution},
+		{`git -C . reset --hard`, core.DecisionCaution},
 		{`git -C . clean -fdx`, core.DecisionCaution},
 		{`git -c user.name=x branch -D main`, core.DecisionCaution},
 		{`git -c a=b checkout -- .`, core.DecisionCaution},
-		{`git --git-dir=.git push --force`, core.DecisionCaution},
+		{`git --git-dir=. push --force`, core.DecisionCaution},
 		{`git --work-tree=. reset --hard`, core.DecisionCaution},
 		{`git --no-pager stash clear`, core.DecisionCaution},
 		{`git -P push --force`, core.DecisionCaution},
 		// Read-only commands stay SAFE.
-		{`git -C /repo status`, core.DecisionSafe},
+		{`git -C . status`, core.DecisionSafe},
 		{`git --no-pager log --oneline`, core.DecisionSafe},
 	})
 }

@@ -65,6 +65,7 @@ type ShellRequest struct {
 // ClassifiedCommand holds the result of classification normalization.
 type ClassifiedCommand struct {
 	budget                 *analysisRun
+	startupEnv             map[string]string
 	Outer                  string
 	Inner                  []string
 	EscalateClassification bool

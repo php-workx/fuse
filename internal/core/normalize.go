@@ -212,7 +212,11 @@ func classificationNormalizeRecursive(ctx context.Context, subCommand string, de
 	remaining := make([]string, 0, len(tokens)-i)
 	remaining = append(remaining, firstToken)
 	remaining = append(remaining, tokens[i+1:]...)
-	result.Outer = targetAwareArgv(remaining)
+	if firstToken == "find" && DetectShellType(subCommand) == ShellBash {
+		result.Outer = joinLauncherArgs(remaining)
+	} else {
+		result.Outer = targetAwareArgv(remaining)
+	}
 
 	return result
 }
@@ -234,6 +238,7 @@ func skipLeadingEnvAssignments(tokens []string, i int, result *ClassifiedCommand
 		if isSensitiveEnvAssignment(tok) {
 			result.SensitiveEnvAssignment = true
 		}
+		result.recordStartupAssignment(tok)
 		i++
 	}
 	return i
@@ -281,7 +286,7 @@ func handleFindExecShell(ctx context.Context, tokens []string, i, depth int, unb
 	if len(ranges) == 0 {
 		return false
 	}
-	result.Outer = strings.Join(tokens[i:], " ")
+	result.Outer = findCommandForClassification(tokens[i:])
 	for _, r := range ranges {
 		if r.directoryContext {
 			result.ForeignContext = true
@@ -361,37 +366,14 @@ type argvRange struct {
 }
 
 func findExecRanges(tokens []string, i int) ([]argvRange, bool) {
+	actions, complete := findActions(tokens, i+1)
 	var ranges []argvRange
-	for j := i + 1; j < len(tokens); j++ {
-		if findPredicateTakesValue(tokens[j]) {
-			j++
-			continue
-		}
-		switch tokens[j] {
-		case "-exec", "-execdir", "-ok", "-okdir":
-			directoryContext := tokens[j] == "-execdir" || tokens[j] == "-okdir"
-			start := j + 1
-			j = start
-			for j < len(tokens) && tokens[j] != ";" && tokens[j] != "+" {
-				j++
-			}
-			if j == start || j >= len(tokens) {
-				return ranges, false
-			}
-			ranges = append(ranges, argvRange{start: start, end: j, directoryContext: directoryContext})
+	for _, action := range actions {
+		if isFindExec(action.kind) {
+			ranges = append(ranges, argvRange{start: action.start, end: action.end, directoryContext: action.directoryContext})
 		}
 	}
-	return ranges, true
-}
-
-func findPredicateTakesValue(token string) bool {
-	switch token {
-	case "-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-type", "-xtype", "-size",
-		"-user", "-group", "-uid", "-gid", "-mtime", "-mmin", "-atime", "-ctime", "-newer",
-		"-maxdepth", "-mindepth", "-printf", "-fprintf", "-fprint", "-fprint0":
-		return true
-	}
-	return false
+	return ranges, complete
 }
 
 func extractXargsShell(tokens []string, i int) (string, bool, bool) {
@@ -718,6 +700,15 @@ func skipEnvArgs(tokens []string, i int, result *ClassifiedCommand) int {
 		if t == "-C" || t == wrapperFlagChdir || strings.HasPrefix(t, wrapperFlagChdirEquals) {
 			result.ForeignContext = true
 		}
+		if t == "-i" || t == "--ignore-environment" {
+			clear(result.startupEnv)
+		}
+		if (t == "-u" || t == "--unset") && i+1 < len(tokens) {
+			delete(result.startupEnv, tokens[i+1])
+		}
+		if name, ok := strings.CutPrefix(t, "--unset="); ok {
+			delete(result.startupEnv, name)
+		}
 		if skip, ok := envFlagSkipCount[t]; ok {
 			i += skip
 			continue
@@ -744,6 +735,7 @@ func skipEnvVarAssignment(t string, result *ClassifiedCommand) bool {
 	if isSensitiveEnvAssignment(t) {
 		result.SensitiveEnvAssignment = true
 	}
+	result.recordStartupAssignment(t)
 	return true
 }
 

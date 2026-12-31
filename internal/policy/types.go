@@ -25,9 +25,10 @@ const (
 // HardcodedRule represents a non-overridable safety rule compiled into the binary.
 // These rules cannot be disabled by user policy.
 type HardcodedRule struct {
-	Pattern   *regexp.Regexp
-	Reason    string
-	Predicate func(string) bool // optional: if set, Pattern must match AND Predicate must return true
+	Pattern           *regexp.Regexp
+	Reason            string
+	Predicate         func(string) bool // optional: if set, Pattern must match AND Predicate must return true
+	OutputDestination bool              // rule applies to a proven file-write destination
 }
 
 // BuiltinRule represents a built-in preset rule that ships with fuse.
@@ -110,7 +111,21 @@ func (idx *RuleIndex) CandidateRules(cmd string) []int {
 // BLOCKED rules. Returns the decision and reason if matched, or empty strings
 // if no hardcoded rule applies. Hardcoded rules cannot be overridden.
 func EvaluateHardcoded(classNorm string) (core.Decision, string) {
+	return evaluateHardcoded(classNorm, false)
+}
+
+// EvaluateHardcodedOutputTarget reuses the established write-target rules
+// with a synthetic redirect representation. It is policy data only and never
+// enters the shell parser or execution path.
+func EvaluateHardcodedOutputTarget(target string) (core.Decision, string) {
+	return evaluateHardcoded("> "+target, true)
+}
+
+func evaluateHardcoded(classNorm string, outputOnly bool) (core.Decision, string) {
 	for _, r := range HardcodedBlocked {
+		if outputOnly && !r.OutputDestination {
+			continue
+		}
 		if r.Pattern.MatchString(classNorm) {
 			if r.Predicate != nil && !r.Predicate(classNorm) {
 				continue

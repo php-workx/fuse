@@ -377,3 +377,23 @@ func TestHardcodedBlocked_WindowsSecurityIntelligence(t *testing.T) {
 		}
 	}
 }
+
+// A destination is policy data, not a shell program. Reuse existing write
+// rules without matching executable/payload rules against literal path text.
+func TestHardcodedOutputTargetUsesOnlyWriteRules(t *testing.T) {
+	for _, tc := range []struct {
+		target string
+		want   core.Decision
+	}{
+		{"./.fuse/config/fixture.yaml", core.DecisionBlocked},
+		{"./.claude/settings.json", core.DecisionBlocked},
+		{"/dev/sda", core.DecisionBlocked},
+		{"/dev/null", ""},
+		{"/tmp/mkfs-report.txt", ""},
+		{"./rm -rf fixture.txt", ""},
+	} {
+		if got, reason := EvaluateHardcodedOutputTarget(tc.target); got != tc.want {
+			t.Errorf("destination %q: got %s want %s (%s)", tc.target, got, tc.want, reason)
+		}
+	}
+}

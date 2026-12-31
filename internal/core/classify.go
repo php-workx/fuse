@@ -36,6 +36,7 @@ type ClassifyResult struct {
 	RuleID               string
 	DecisionKey          string
 	InputDigests         []InputDigest // ordered referenced-input identities; empty entries are unavailable
+	ContextDigests       []string      // ordered digests of proven explicit repository contexts
 	ApprovalKey          string        // context-specific once-only key when analysis is unverified
 	Evidence             AnalysisEvidence
 	SubResults           []SubCommandResult
@@ -56,6 +57,7 @@ func (r *ClassifyResult) WithDecision(d Decision, reason string) *ClassifyResult
 	}
 	result.Evidence = r.Evidence.Clone()
 	result.InputDigests = slices.Clone(r.InputDigests)
+	result.ContextDigests = slices.Clone(r.ContextDigests)
 	result.SubResults = append([]SubCommandResult(nil), r.SubResults...)
 	for i := range result.SubResults {
 		result.SubResults[i].Evidence = r.SubResults[i].Evidence.Clone()
@@ -87,6 +89,10 @@ type PolicyEvaluator interface {
 	// EvaluateHardcoded checks hardcoded BLOCKED rules. Returns decision and reason,
 	// or empty decision if no match.
 	EvaluateHardcoded(classNorm string) (Decision, string)
+
+	// EvaluateHardcodedOutputTarget checks the existing mandatory write rules
+	// against one proven destination, not arbitrary command or payload text.
+	EvaluateHardcodedOutputTarget(target string) (Decision, string)
 
 	// EvaluateUserRules checks user-defined policy rules. Returns decision and reason,
 	// or empty decision if no match.
@@ -249,7 +255,8 @@ func ClassifyContext(ctx context.Context, req ShellRequest, evaluator PolicyEval
 	}
 
 	hasSensitiveOutput := slices.Contains(rawEvidence.Codes, EvidenceSensitiveRedirect)
-	if !hasSensitiveOutput && strings.Contains(req.RawCommand, "mktemp") && strings.Contains(req.RawCommand, "rm") && IsProvableMktempCleanup(req.RawCommand) {
+	if !hasSensitiveOutput && len(rawScan.findOutputs) == 0 && strings.Contains(req.RawCommand, "mktemp") &&
+		strings.Contains(req.RawCommand, "rm") && IsProvableMktempCleanup(req.RawCommand) {
 		result.Decision = DecisionCaution
 		result.Reason = "provable mktemp cleanup"
 		result.Evidence.Merge(completedEvidence(EvidenceKnownRisk))
@@ -284,17 +291,33 @@ func ClassifyContext(ctx context.Context, req ShellRequest, evaluator PolicyEval
 		return classifyCompoundSplitError(result, displayNorm, evaluator, err)
 	}
 	effectiveCwd, suppressCwdEscalation := simpleLeadingAbsoluteCD(subCmds, req.Cwd)
+	contextUnproven := unprovenCompoundCwd(subCmds, suppressCwdEscalation)
+	for _, scope := range rawScan.gitContexts {
+		if contextUnproven {
+			scope.foreign = true
+		}
+		if digest, known := scope.identity(effectiveCwd); known {
+			result.ContextDigests = append(result.ContextDigests, digest)
+		} else {
+			result.Evidence.Merge(incompleteEvidence(EvidenceDynamicContext))
+		}
+	}
 
 	// Classify all sub-commands and aggregate results.
-	inputs := compoundClassificationInputs{cwd: effectiveCwd, urls: req.URLPolicy, unprovenCwd: unprovenCompoundCwd(subCmds, suppressCwdEscalation)}
+	inputs := compoundClassificationInputs{cwd: effectiveCwd, urls: req.URLPolicy, unprovenCwd: contextUnproven}
 	classifyAllSubCommands(ctx, result, subCmds, evaluator, inputs, run)
 
 	// Apply compound-level modifiers.
 	applyCompoundModifiers(result, subCmds, displayNorm, evaluator, suppressCwdEscalation)
+	applyFindOutputEvidence(result, rawScan.findOutputs, effectiveCwd, contextUnproven, evaluator)
 
 	// Step 12: Compute decision key.
 	result.InputDigests = slices.Clone(run.inputDigests)
-	result.DecisionKey = ComputeDecisionKey(displayNorm, combineInputDigests(result.InputDigests))
+	contextIdentity := combineInputDigests(result.InputDigests)
+	if len(result.ContextDigests) > 0 {
+		contextIdentity += ":contexts:" + strings.Join(result.ContextDigests, ":")
+	}
+	result.DecisionKey = ComputeDecisionKey(displayNorm, contextIdentity)
 
 	return result, nil
 }
@@ -1412,6 +1435,13 @@ func classifyFallbackLayers(
 		return commandClassificationResult{
 			decision: DecisionSafe, reason: ConditionallySafeReason, dryRunMatches: dryRunMatches,
 			evidence: completedEvidence(EvidenceKnownSafe),
+		}
+	}
+
+	if _, cloud := cloudGlobals[basename]; cloud {
+		return commandClassificationResult{
+			decision: DecisionCaution, reason: "cloud command is not recognized as read-only",
+			dryRunMatches: dryRunMatches, evidence: completedEvidence(EvidenceKnownRisk),
 		}
 	}
 

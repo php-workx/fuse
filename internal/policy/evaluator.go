@@ -33,6 +33,10 @@ func (e *Evaluator) EvaluateHardcoded(classNorm string) (core.Decision, string) 
 	return EvaluateHardcoded(classNorm)
 }
 
+func (e *Evaluator) EvaluateHardcodedOutputTarget(target string) (core.Decision, string) {
+	return EvaluateHardcodedOutputTarget(target)
+}
+
 // EvaluateUserRules checks user-defined policy rules.
 func (e *Evaluator) EvaluateUserRules(classNorm string) (core.Decision, string) {
 	return EvaluateUserRules(classNorm, e.config)
