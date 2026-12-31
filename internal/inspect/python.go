@@ -181,3 +181,47 @@ func scopeImportSignals(signals []Signal) []Signal {
 	}
 	return filtered
 }
+
+// These are intentionally narrow lexical roles layered on the shared scanner,
+// not a Python parser. Ordinary string/comment text cannot name an executable
+// receiver. Formatted strings remain visible because they can execute code.
+var (
+	pythonLiteralToken = regexp.MustCompile(`(?s)#([^\n]*)|[fFrRbBuU]{0,2}(?:"""(?:\\.|.)*?"""|'''(?:\\.|.)*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')`)
+	pythonShutilImport = regexp.MustCompile(`(?m)(?:^|;)\s*import\s+(?:[A-Za-z_][A-Za-z0-9_.]*(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?\s*,\s*)*` +
+		`shutil(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\b`)
+	pythonRmtreeReference = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*rmtree\b`)
+	pythonRmtreeImport    = regexp.MustCompile(`(?m)(?:^|;)\s*from\s+shutil\s+import\s+\(?\s*` +
+		`(?:[A-Za-z_][A-Za-z0-9_]*(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?\s*,\s*)*rmtree\b`)
+)
+
+func HasPythonRecursiveRemoval(source string) bool {
+	code := pythonLiteralToken.ReplaceAllStringFunc(source, func(token string) string {
+		prefix, _, _ := strings.Cut(token, "'")
+		prefix, _, _ = strings.Cut(prefix, "\"")
+		// F-string interpolation can be executable. Retain its complete text.
+		if len(prefix) <= 2 && strings.ContainsAny(prefix, "fF") && !strings.HasPrefix(token, "#") {
+			return token
+		}
+		return strings.Map(func(r rune) rune {
+			if r == '\n' {
+				return r
+			}
+			return ' '
+		}, token)
+	})
+	if pythonRmtreeImport.MatchString(code) {
+		return true
+	}
+	aliases := map[string]bool{"shutil": true}
+	for _, match := range pythonShutilImport.FindAllStringSubmatch(code, -1) {
+		if match[1] != "" {
+			aliases[match[1]] = true
+		}
+	}
+	for _, match := range pythonRmtreeReference.FindAllStringSubmatch(code, -1) {
+		if aliases[match[1]] {
+			return true
+		}
+	}
+	return false
+}

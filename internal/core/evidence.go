@@ -24,6 +24,7 @@ const (
 	EvidenceBuiltinRule             = "builtin_rule"
 	EvidenceHardcodedBlock          = "hardcoded_block"
 	EvidenceKnownRisk               = "known_risk"
+	EvidenceSensitiveRedirect       = "sensitive_redirect"
 	EvidenceUnknownCommand          = "unknown_command"
 	EvidenceDynamicExecutable       = "dynamic_executable"
 	EvidenceDynamicTarget           = "dynamic_target"
@@ -194,6 +195,9 @@ func (r *ClassifyResult) finalizeEvidence(req ShellRequest) {
 	}
 	if floor := r.AnalysisFloor(); DecisionSeverity(r.Decision) < DecisionSeverity(floor) {
 		r.Decision, r.Reason, r.RuleID = floor, "analysis incomplete (approval required)", ""
+		if r.Evidence.Status != AnalysisIncomplete && slices.Contains(r.Evidence.Codes, EvidenceSensitiveRedirect) {
+			r.Reason = "sensitive output redirection requires approval"
+		}
 	}
 	if r.RequiresScopedApproval() && hasScopedContext(req) {
 		r.ApprovalKey = ScopedApprovalKey(r.DecisionKey, req.RawCommand, req.Cwd, req.Source, req.SessionID)
