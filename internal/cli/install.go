@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/php-workx/fuse/internal/config"
 )
 
 const (
@@ -128,13 +130,30 @@ func installClaudeWithProfile(secure bool, profile string) error {
 		return err
 	}
 
+	operationLock, err := acquireInstallOperationLock("")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = operationLock.Close() }()
+	lock, err := acquireInstallDirectoryLock(filepath.Dir(settingsPath), true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+
+	if _, validationErr := installFileMode(settingsPath); validationErr != nil {
+		return validationErr
+	}
 	// Read existing settings or start with empty object.
 	settings, err := readJSONFile(settingsPath)
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("reading %s: %w", settingsPath, err)
 	}
-	if settings == nil {
+	if os.IsNotExist(err) {
 		settings = make(map[string]interface{})
+	}
+	if err := validateHookSettings(settings); err != nil {
+		return fmt.Errorf("invalid %s: %w", settingsPath, err)
 	}
 
 	if secure {
@@ -149,23 +168,11 @@ func installClaudeWithProfile(secure bool, profile string) error {
 		mergeFuseSecureNativeFileHooks(settings)
 	}
 
-	// Ensure the directory exists.
-	dir := filepath.Dir(settingsPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("creating directory %s: %w", dir, err)
+	if err := prepareFuseInstallState(profile, filepath.Dir(settingsPath)); err != nil {
+		return err
 	}
-
-	// Write back.
 	if err := writeJSONFile(settingsPath, settings); err != nil {
 		return fmt.Errorf("writing %s: %w", settingsPath, err)
-	}
-
-	if err := ensureFuseConfigScaffold(profile); err != nil {
-		return err
-	}
-
-	if err := ensureFuseStateDB(); err != nil {
-		return err
 	}
 
 	fmt.Printf("fuse hook installed in %s\n", settingsPath)
@@ -321,7 +328,7 @@ func writeJSONFile(path string, data map[string]interface{}) error {
 		return fmt.Errorf("marshalling JSON: %w", err)
 	}
 	out = append(out, '\n')
-	return os.WriteFile(path, out, 0o644)
+	return writeInstallFile(path, out)
 }
 
 func codexConfigPath() string {
@@ -383,62 +390,110 @@ func installCodexWithProfile(profile string) error {
 	if err := rejectSymlinkedCodexConfigPath(configPath); err != nil {
 		return err
 	}
+	operationLock, err := acquireInstallOperationLock("")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = operationLock.Close() }()
+	lock, err := acquireInstallDirectoryLock(filepath.Dir(configPath), true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	if validationErr := validateCodexInstallFiles(configPath); validationErr != nil {
+		return validationErr
+	}
 	existing, err := os.ReadFile(configPath)
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("reading %s: %w", configPath, err)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
-		return fmt.Errorf("creating directory %s: %w", filepath.Dir(configPath), err)
-	}
-
 	if detectCodexNativeHooksSupport() {
-		updated := mergeCodexNativeHooksConfig(string(existing))
-		if err := os.WriteFile(configPath, []byte(updated), 0o644); err != nil {
-			return fmt.Errorf("writing %s: %w", configPath, err)
-		}
-
-		hooksPath := codexHooksPathFromConfig(configPath)
-		hooksExisting, err := os.ReadFile(hooksPath)
-		if err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("reading %s: %w", hooksPath, err)
-		}
-		mergedHooks, err := mergeCodexHooksJSON(hooksExisting)
-		if err != nil {
-			return fmt.Errorf("merging %s: %w", hooksPath, err)
-		}
-		if err := os.WriteFile(hooksPath, mergedHooks, 0o644); err != nil {
-			return fmt.Errorf("writing %s: %w", hooksPath, err)
-		}
-
-		if err := ensureFuseConfigScaffold(profile); err != nil {
-			return err
-		}
-
-		fmt.Printf("fuse Codex native hook installed in %s\n", hooksPath)
-		printHookBinaryInfo()
-		return nil
+		return installCodexNative(configPath, string(existing), profile)
 	}
+	return installCodexFallback(configPath, string(existing), profile)
+}
 
-	updated := mergeCodexConfig(string(existing))
-	if err := os.WriteFile(configPath, []byte(updated), 0o644); err != nil {
+func installCodexNative(configPath, existing, profile string) error {
+	updated := mergeCodexNativeHooksConfig(existing)
+	if err := validateCodexConfigUpdate(existing, updated, codexConfigNative); err != nil {
+		return err
+	}
+	hooksPath := codexHooksPathFromConfig(configPath)
+	hooksExisting, err := os.ReadFile(hooksPath)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("reading %s: %w", hooksPath, err)
+	}
+	mergedHooks, err := mergeCodexHooksJSON(hooksExisting)
+	if err != nil {
+		return fmt.Errorf("merging %s: %w", hooksPath, err)
+	}
+	if err := prepareFuseInstallState(profile, filepath.Dir(configPath)); err != nil {
+		return err
+	}
+	// Prepare the actual hook before enabling native hook execution.
+	if err := writeInstallFile(hooksPath, mergedHooks); err != nil {
+		return fmt.Errorf("writing %s: %w", hooksPath, err)
+	}
+	if err := writeInstallFile(configPath, []byte(updated)); err != nil {
 		return fmt.Errorf("writing %s: %w", configPath, err)
 	}
-	if err := removeCodexHooksFile(codexHooksPathFromConfig(configPath)); err != nil {
+	fmt.Printf("fuse Codex native hook installed in %s\n", hooksPath)
+	printHookBinaryInfo()
+	return nil
+}
+
+func installCodexFallback(configPath, existing, profile string) error {
+	updated := mergeCodexConfig(existing)
+	if err := validateCodexConfigUpdate(existing, updated, codexConfigFallback); err != nil {
 		return err
 	}
-
-	if err := ensureFuseConfigScaffold(profile); err != nil {
+	hooksPath := codexHooksPathFromConfig(configPath)
+	cleaned, modified, err := prepareCodexHookRemoval(hooksPath)
+	if err != nil {
 		return err
 	}
-
-	if err := ensureFuseStateDB(); err != nil {
+	if err := prepareFuseInstallState(profile, filepath.Dir(configPath)); err != nil {
 		return err
 	}
-
+	// Activate fallback before removing the old native hook.
+	if err := writeInstallFile(configPath, []byte(updated)); err != nil {
+		return fmt.Errorf("writing %s: %w", configPath, err)
+	}
+	if modified {
+		if err := writeInstallFile(hooksPath, cleaned); err != nil {
+			return err
+		}
+	}
 	fmt.Printf("fuse Codex MCP server installed in %s\n", configPath)
 	printHookBinaryInfo()
 	return nil
+}
+
+func prepareFuseInstallState(profile, heldDirectory string) error {
+	if err := config.EnsureDirectories(); err != nil {
+		return err
+	}
+	heldInfo, err := os.Stat(heldDirectory)
+	if err != nil {
+		return err
+	}
+	stateInfo, err := os.Stat(config.ConfigDir())
+	if err != nil {
+		return err
+	}
+	// A symlink alias can refer to the same locked directory.
+	if !os.SameFile(heldInfo, stateInfo) {
+		lock, err := acquireInstallDirectoryLock(config.ConfigDir(), false)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = lock.Close() }()
+	}
+	if err := ensureFuseConfigScaffold(profile); err != nil {
+		return err
+	}
+	return ensureFuseStateDB()
 }
 
 func printHookBinaryInfo() {
@@ -504,10 +559,15 @@ func codexHooksPathFromConfig(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "hooks.json")
 }
 
+const codexFeaturesHeader = `(?m)^[ \t]*\[features\][ \t]*(?:#[^\r\n]*)?\r?$`
+
 func mergeCodexConfig(existing string) string {
 	result := strings.TrimSpace(existing)
-	result = upsertTOMLAssignment(result, `(?ms)^\[features\]\n(?:[^\[]*\n)?`, "[features]\n", "shell_tool = false")
-	result = upsertTOMLSection(result, "[mcp_servers.fuse-shell]", `command = "fuse"`+"\n"+`args = ["proxy", "codex-shell"]`)
+	result = upsertTOMLAssignment(result, codexFeaturesHeader, "[features]\n", "shell_tool = false")
+	doc, _ := parseCodexConfig(existing)
+	if _, owned := codexFallbackOwnership(doc); !owned {
+		result += "\n\n[mcp_servers.fuse-shell]\n" + `command = "fuse"` + "\n" + `args = ["proxy", "codex-shell"]`
+	}
 	if !strings.HasSuffix(result, "\n") {
 		result += "\n"
 	}
@@ -516,7 +576,7 @@ func mergeCodexConfig(existing string) string {
 
 func mergeCodexNativeHooksConfig(existing string) string {
 	result := strings.TrimSpace(removeCodexIntegration(existing))
-	result = upsertTOMLAssignment(result, `(?ms)^\[features\]\n(?:[^\[]*\n)?`, "[features]\n", "codex_hooks = true")
+	result = upsertTOMLAssignment(result, codexFeaturesHeader, "[features]\n", "codex_hooks = true")
 	if !strings.HasSuffix(result, "\n") {
 		result += "\n"
 	}
@@ -531,6 +591,9 @@ func mergeCodexHooksJSON(existing []byte) ([]byte, error) {
 		return nil, err
 	}
 
+	if err := validateHookSettings(settings); err != nil {
+		return nil, err
+	}
 	hooksObj, _ := settings["hooks"].(map[string]interface{})
 	if hooksObj == nil {
 		hooksObj = make(map[string]interface{})
@@ -589,33 +652,27 @@ func upsertTOMLAssignment(existing, sectionPattern, sectionHeader, assignment st
 	sectionEnd := nextTOMLSectionBoundary(existing, loc[1])
 	section := existing[start:sectionEnd]
 	key := strings.TrimSpace(strings.SplitN(assignment, "=", 2)[0])
-	assignRe := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `\s*=.*$`)
+	assignRe := regexp.MustCompile(`(?m)^[ \t]*` + regexp.QuoteMeta(key) + `[ \t]*=[^\r\n]*\r?$`)
 	if assignRe.MatchString(section) {
-		section = assignRe.ReplaceAllString(section, assignment)
+		section = assignRe.ReplaceAllStringFunc(section, func(line string) string {
+			prefix := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+			ending := ""
+			if strings.HasSuffix(line, "\r") {
+				ending = "\r"
+			}
+			return prefix + assignment + ending
+		})
 	} else {
 		section = strings.TrimRight(section, "\n") + "\n" + assignment + "\n"
 	}
 	return existing[:start] + section + existing[sectionEnd:]
 }
 
-func upsertTOMLSection(existing, header, body string) string {
-	replacement := header + "\n" + body + "\n"
-	start := strings.Index(existing, header+"\n")
-	if start >= 0 {
-		end := nextTOMLSectionBoundary(existing, start+len(header)+1)
-		return existing[:start] + replacement + existing[end:]
-	}
-	if existing != "" {
-		existing += "\n\n"
-	}
-	return existing + replacement
-}
-
 func nextTOMLSectionBoundary(s string, from int) int {
 	if from >= len(s) {
 		return len(s)
 	}
-	re := regexp.MustCompile(`(?m)^\[`)
+	re := regexp.MustCompile(`(?m)^[ \t]*\[`)
 	if loc := re.FindStringIndex(s[from:]); loc != nil {
 		return from + loc[0]
 	}

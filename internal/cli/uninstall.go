@@ -2,10 +2,11 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -19,26 +20,44 @@ var uninstallCmd = &cobra.Command{
 	Short:   "Remove fuse hooks and optionally purge all data",
 	GroupID: groupSetup,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		// Step 1: Remove fuse hook entries from Claude Code settings.json.
-		if err := uninstallClaude(); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: could not clean Claude Code settings: %v\n", err)
-		}
-		if err := uninstallCodex(); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: could not clean Codex config: %v\n", err)
-		}
-
-		// Step 2: With --purge, remove ~/.fuse/ entirely.
-		if uninstallPurge {
-			baseDir := config.BaseDir()
-			if err := os.RemoveAll(baseDir); err != nil {
-				return fmt.Errorf("removing %s: %w", baseDir, err)
-			}
-			fmt.Printf("Removed %s\n", baseDir)
-		}
-
-		fmt.Println("fuse has been uninstalled.")
-		return nil
+		return runUninstall(uninstallPurge)
 	},
+}
+
+func runUninstall(purge bool) error {
+	var baseDir string
+	if purge {
+		baseDir = config.BaseDir()
+	}
+	operationLock, err := acquireInstallOperationLock(baseDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = operationLock.Close() }()
+	if err := uninstallAgentIntegrations(); err != nil {
+		return err
+	}
+	if purge {
+		if err := os.RemoveAll(baseDir); err != nil {
+			return fmt.Errorf("removing %s: %w", baseDir, err)
+		}
+		fmt.Printf("Removed %s\n", baseDir)
+	}
+	fmt.Println("fuse has been uninstalled.")
+	return nil
+}
+
+// Try both integrations, but do not claim a successful uninstall or purge the
+// enforcement state while any agent hook may remain active.
+func uninstallAgentIntegrations() error {
+	var failures []error
+	if err := uninstallClaude(); err != nil {
+		failures = append(failures, fmt.Errorf("could not clean Claude Code settings: %w", err))
+	}
+	if err := uninstallCodex(); err != nil {
+		failures = append(failures, fmt.Errorf("could not clean Codex config: %w", err))
+	}
+	return errors.Join(failures...)
 }
 
 func init() {
@@ -49,7 +68,20 @@ func init() {
 // uninstallClaude removes fuse hook entries from Claude Code's settings.json.
 func uninstallClaude() error {
 	settingsPath := claudeSettingsPath()
-
+	if err := rejectSymlinkedClaudeSettingsPath(settingsPath); err != nil {
+		return err
+	}
+	lock, err := acquireInstallDirectoryLock(filepath.Dir(settingsPath), false)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	if _, validationErr := installFileMode(settingsPath); validationErr != nil {
+		return validationErr
+	}
 	settings, err := readJSONFile(settingsPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -58,6 +90,9 @@ func uninstallClaude() error {
 		return fmt.Errorf("reading %s: %w", settingsPath, err)
 	}
 
+	if validationErr := validateHookSettings(settings); validationErr != nil {
+		return fmt.Errorf("invalid %s: %w", settingsPath, validationErr)
+	}
 	if removeFuseHook(settings) {
 		if err := writeJSONFile(settingsPath, settings); err != nil {
 			return fmt.Errorf("writing %s: %w", settingsPath, err)
@@ -129,10 +164,12 @@ func cleanMatcherEntry(entry interface{}) (interface{}, bool) {
 	}
 
 	remainingHooks, removed := filterFuseHooks(hooks)
-
+	if !removed {
+		return entry, false
+	}
 	if len(remainingHooks) > 0 {
 		entryMap["hooks"] = remainingHooks
-		return entryMap, removed
+		return entryMap, true
 	}
 	// Drop the entire matcher entry since it has no hooks left.
 	return nil, true
@@ -170,12 +207,28 @@ func filterFuseHooks(hooks []interface{}) ([]interface{}, bool) {
 }
 
 func isFuseHookCommand(cmd string) bool {
-	return strings.Contains(cmd, fuseHookCommand)
+	return cmd == fuseHookCommand || cmd == codexFuseHookCommand
 }
 
 func uninstallCodex() error {
 	configPath := codexConfigPath()
 	if err := rejectSymlinkedCodexConfigPath(configPath); err != nil {
+		return err
+	}
+	lock, err := acquireInstallDirectoryLock(filepath.Dir(configPath), false)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	if validationErr := validateCodexInstallFiles(configPath); validationErr != nil {
+		return validationErr
+	}
+	hooksPath := codexHooksPathFromConfig(configPath)
+	cleanedHooks, modified, err := prepareCodexHookRemoval(hooksPath)
+	if err != nil {
 		return err
 	}
 	data, err := os.ReadFile(configPath)
@@ -185,37 +238,42 @@ func uninstallCodex() error {
 		}
 	} else {
 		cleaned := removeCodexIntegration(string(data))
+		if validationErr := validateCodexConfigUpdate(string(data), cleaned, codexConfigRemove); validationErr != nil {
+			return validationErr
+		}
 		if cleaned != string(data) {
-			if err := os.WriteFile(configPath, []byte(cleaned), 0o644); err != nil {
+			if err := writeInstallFile(configPath, []byte(cleaned)); err != nil {
 				return err
 			}
 		}
 	}
-
-	return removeCodexHooksFile(codexHooksPathFromConfig(configPath))
+	if modified {
+		return writeInstallFile(hooksPath, cleanedHooks)
+	}
+	return nil
 }
 
-func removeCodexHooksFile(hooksPath string) error {
+func prepareCodexHookRemoval(hooksPath string) ([]byte, bool, error) {
 	hooksData, err := os.ReadFile(hooksPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return nil, false, nil
 		}
-		return err
+		return nil, false, err
 	}
 	cleanedHooks, modified, err := removeCodexHooksJSON(hooksData)
 	if err != nil {
-		return fmt.Errorf("cleaning %s: %w", hooksPath, err)
+		return nil, false, fmt.Errorf("cleaning %s: %w", hooksPath, err)
 	}
-	if modified {
-		return os.WriteFile(hooksPath, cleanedHooks, 0o644)
-	}
-	return nil
+	return cleanedHooks, modified, nil
 }
 
 func removeCodexHooksJSON(existing []byte) ([]byte, bool, error) {
 	var settings map[string]interface{}
 	if err := json.Unmarshal(existing, &settings); err != nil {
+		return nil, false, err
+	}
+	if err := validateHookSettings(settings); err != nil {
 		return nil, false, err
 	}
 	modified := removeFuseHook(settings)
@@ -230,7 +288,15 @@ func removeCodexHooksJSON(existing []byte) ([]byte, bool, error) {
 }
 
 func removeCodexIntegration(existing string) string {
-	fuseShellSectionRe := regexp.MustCompile(`(?m)^\[mcp_servers\.fuse-shell(?:\]|\.)`)
+	doc, err := parseCodexConfig(existing)
+	if err != nil {
+		return existing
+	}
+	if _, owned := codexFallbackOwnership(doc); !owned {
+		return existing
+	}
+	fuseShellSectionRe := regexp.MustCompile(`(?m)^[ \t]*\[mcp_servers\.fuse-shell(?:\]|\.)`)
+	removed := false
 	for {
 		loc := fuseShellSectionRe.FindStringIndex(existing)
 		if loc == nil {
@@ -238,12 +304,17 @@ func removeCodexIntegration(existing string) string {
 		}
 		end := nextTOMLSectionBoundary(existing, loc[1])
 		existing = existing[:loc[0]] + existing[end:]
+		removed = true
 	}
-
-	featuresRe := regexp.MustCompile(`(?m)^shell_tool\s*=\s*false\s*$`)
-	existing = featuresRe.ReplaceAllString(existing, "")
-
-	blankLines := regexp.MustCompile(`\n{3,}`)
-	existing = blankLines.ReplaceAllString(existing, "\n\n")
-	return strings.TrimSpace(existing) + "\n"
+	// Do not remove a standalone shell_tool preference: only a Fuse fallback
+	// registration is evidence that the installer owned this override.
+	if !removed {
+		return existing
+	}
+	if loc := regexp.MustCompile(codexFeaturesHeader).FindStringIndex(existing); loc != nil {
+		end := nextTOMLSectionBoundary(existing, loc[1])
+		assignment := regexp.MustCompile(`(?m)^[ \t]*shell_tool[ \t]*=[ \t]*false[ \t]*(?:#[^\r\n]*)?\r?$`)
+		existing = existing[:loc[0]] + assignment.ReplaceAllString(existing[loc[0]:end], "") + existing[end:]
+	}
+	return existing
 }

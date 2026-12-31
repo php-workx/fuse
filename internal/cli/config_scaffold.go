@@ -27,7 +27,7 @@ func ensureFuseConfigScaffold(profile string) error {
 		return fmt.Errorf("creating config directory: %w", err)
 	}
 
-	if err := os.WriteFile(path, []byte(profileAwareConfigScaffold(profile)), 0o600); err != nil {
+	if err := writeInstallFile(path, []byte(profileAwareConfigScaffold(profile))); err != nil {
 		return fmt.Errorf("writing %s: %w", path, err)
 	}
 	return nil

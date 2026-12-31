@@ -7,23 +7,16 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 cd "$ROOT_DIR"
 
+# The module declares the minimum supported Go version. Use the selected
+# local compiler, rather than silently fetching an obsolete compiler.
+export GOTOOLCHAIN=local
 echo "== Current toolchain =="
 go version
 go test -count=1 ./...
 
 echo
-echo "== Go version compatibility =="
-set +e
-GOTOOLCHAIN=go1.24.0 go test -count=1 ./...
-go124_status=$?
-set -e
-if [[ "$go124_status" -ne 0 ]]; then
-  echo "go1.24.0 compatibility check failed with status $go124_status"
-fi
-
-echo
 echo "== Cross-build matrix =="
-for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
   goos="${target%/*}"
   goarch="${target#*/}"
   out="$TMP_DIR/fuse-${goos}-${goarch}"

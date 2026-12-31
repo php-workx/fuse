@@ -303,17 +303,27 @@ func TestReleaseCheckCodexShellCompatibility(t *testing.T) {
 	if len(responses) != 4 {
 		t.Fatalf("expected 4 responses, got %d", len(responses))
 	}
+	// Requests can complete concurrently. Match the JSON-RPC response ID,
+	// not its arrival order; a blocked request can finish before execution.
+	byID := make(map[float64]releaseJSONRPCMessage, len(responses))
+	for _, response := range responses {
+		id, ok := response["id"].(float64)
+		if !ok || (id != 0 && id != 1 && id != 2 && id != 3) || byID[id] != nil {
+			t.Fatalf("unexpected or duplicate JSON-RPC response ID: %#v", response)
+		}
+		byID[id] = response
+	}
 
-	initResult, _ := responses[0]["result"].(map[string]interface{})
+	initResult, _ := byID[0]["result"].(map[string]interface{})
 	if initResult == nil {
-		t.Fatalf("expected initialize result, got %#v", responses[0])
+		t.Fatalf("expected initialize result, got %#v", byID[0])
 	}
 	serverInfo, _ := initResult["serverInfo"].(map[string]interface{})
 	if name, _ := serverInfo["name"].(string); name != "fuse-shell" {
 		t.Fatalf("serverInfo.name = %q, want %q", name, "fuse-shell")
 	}
 
-	listResult, _ := responses[1]["result"].(map[string]interface{})
+	listResult, _ := byID[1]["result"].(map[string]interface{})
 	tools, _ := listResult["tools"].([]interface{})
 	if len(tools) != 1 {
 		t.Fatalf("expected 1 tool, got %d", len(tools))
@@ -323,23 +333,26 @@ func TestReleaseCheckCodexShellCompatibility(t *testing.T) {
 		t.Fatalf("tool name = %q, want %q", name, "run_command")
 	}
 
-	safeResult, _ := responses[2]["result"].(map[string]interface{})
+	safeResult, _ := byID[2]["result"].(map[string]interface{})
 	if safeResult == nil {
-		t.Fatalf("expected safe tool result, got %#v", responses[2])
+		t.Fatalf("expected safe tool result, got %#v", byID[2])
 	}
 	if stdout, _ := safeResult["stdout"].(string); stdout != "release-ok" {
 		t.Fatalf("stdout = %q, want %q", stdout, "release-ok")
 	}
 
-	blockedErr, _ := responses[3]["error"].(map[string]interface{})
+	blockedErr, _ := byID[3]["error"].(map[string]interface{})
 	if blockedErr == nil {
-		t.Fatalf("expected blocked tool error, got %#v", responses[3])
+		t.Fatalf("expected blocked tool error, got %#v", byID[3])
 	}
 	if code, _ := blockedErr["code"].(float64); code != -32000 {
 		t.Fatalf("blocked error code = %v, want -32000", code)
 	}
 	if message, _ := blockedErr["message"].(string); !strings.Contains(message, "fuse blocked command") {
 		t.Fatalf("blocked error message = %q, want fuse blocked command", message)
+	}
+	if _, err := os.Stat(blockedTarget); !os.IsNotExist(err) {
+		t.Fatalf("blocked protected-destination fixture was created: %v", err)
 	}
 }
 
