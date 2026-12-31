@@ -68,6 +68,8 @@ func RunMCPProxy(downstreamName string, stdin io.Reader, stdout, stderr io.Write
 	cmd.Env = buildProxyEnv(proxyCfg.Env)
 	cmd.Stderr = stderr
 	configureProxyChild(cmd)
+	shutdown, stopSignals := proxySignalContext()
+	defer stopSignals()
 
 	downstreamIn, err := cmd.StdinPipe()
 	if err != nil {
@@ -103,7 +105,11 @@ func RunMCPProxy(downstreamName string, stdin io.Reader, stdout, stderr io.Write
 		errCh <- proxyDownstreamToAgent(downstreamOut, agentWriter, requests)
 	}()
 
-	err = <-errCh
+	select {
+	case err = <-errCh:
+	case <-shutdown.Done():
+		return nil
+	}
 	if errors.Is(err, io.EOF) {
 		return nil
 	}

@@ -3,7 +3,10 @@
 package adapters
 
 import (
+	"context"
+	"os"
 	"os/exec"
+	"os/signal"
 	"syscall"
 )
 
@@ -22,4 +25,9 @@ func proxyChildCleanup(cmd *exec.Cmd) func() {
 			}
 		}
 	}
+}
+
+// proxySignalContext lets the proxy reap the downstream on termination signals.
+func proxySignalContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 }

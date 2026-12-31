@@ -24,10 +24,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Independently classify process substitutions attached to compound redirects.
 - Detect reordered and mixed recursive/force rm flags before the option terminator,
   and normalize POSIX traversal in the catastrophic-target guard.
-- Ensure cancelled approval requests fail closed without hanging while waiting
-  for worker notifications, retaining pending requests for TUI approval.
-- Terminate the dedicated Unix MCP downstream process group on agent EOF to
-  prevent a long-lived child from holding the output pipe open.
+- Preserve verified, already-consumed DB approvals on cancellation; otherwise
+  fail closed without hanging and retain pending requests for TUI approval.
+- Terminate the dedicated Unix MCP downstream process group on agent EOF or
+  termination signals, preventing long-lived children and stuck output pipes.
+- Preserve nested launcher argument boundaries and shell-script quoting so
+  inner destructive commands receive the intended policy checks.
 - Fix worktree setup for repositories with many tracked tickets; avoid an early
   pipe close that could skip marking ticket files as skip-worktree.
 - Reduce classifier false positives around heredocs, environment dumps and

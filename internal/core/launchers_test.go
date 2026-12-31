@@ -60,3 +60,11 @@ func TestAppendInnerCommand_RecursionLimitAndFailurePropagation(t *testing.T) {
 		t.Fatal("nested extraction failure must propagate")
 	}
 }
+
+func TestJoinLauncherArgs_RoundTrip(t *testing.T) {
+	tokens := []string{"bash", "-c", "echo 'a b'; git status", "a\\b", "x\"y"}
+	got, unbalanced := tokenizeQuoteAware(joinLauncherArgs(tokens))
+	if unbalanced || !reflect.DeepEqual(got, tokens) {
+		t.Fatalf("reconstructed arguments = %q, unbalanced=%t; want %q", got, unbalanced, tokens)
+	}
+}

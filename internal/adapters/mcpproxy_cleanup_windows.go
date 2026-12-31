@@ -3,8 +3,11 @@
 package adapters
 
 import (
+	"context"
 	"log/slog"
+	"os"
 	"os/exec"
+	"os/signal"
 )
 
 // Windows configures its process tree through the job object after Start.
@@ -39,4 +42,9 @@ func proxyChildCleanup(cmd *exec.Cmd) func() {
 		}
 		job.close()
 	}
+}
+
+// proxySignalContext lets the proxy reap the downstream on termination signals.
+func proxySignalContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt)
 }

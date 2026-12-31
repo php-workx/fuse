@@ -215,7 +215,7 @@ func extractLauncherCommand(tokens []string, i int, spec launcherSpec) (string, 
 	if j >= len(tokens) {
 		return "", false
 	}
-	return strings.Join(tokens[j:], " "), true
+	return joinLauncherArgs(tokens[j:]), true
 }
 
 // launcherArgumentStart skips a required subcommand or rejects a different
@@ -234,18 +234,45 @@ func launcherArgumentStart(tokens []string, i int, subcommands []string) (int, b
 // launcherShellCommand finds a shell-string option (-c 'cmd', --command=cmd)
 // before any "--" terminator.
 func launcherShellCommand(args []string, spec launcherSpec) (string, bool) {
-	for k, t := range args {
-		if t == "--" {
+	positionals := spec.positionals
+	for k := 0; k < len(args); k++ {
+		t := args[k]
+		if t == "--" || spec.noCommandFlags[t] || spec.commandFlags[t] {
 			break
 		}
 		if spec.shellFlags[t] && k+1 < len(args) {
 			return args[k+1], true
 		}
-		if name, value, found := strings.Cut(t, "="); found && strings.HasPrefix(name, "--") && spec.shellFlags[name] {
+		if name, value, found := strings.Cut(t, "="); found && spec.shellFlags[name] {
 			return value, true
+		}
+		if strings.HasPrefix(t, "-") && len(t) > 1 {
+			if spec.valueFlags[t] {
+				k++
+			}
+			continue
+		}
+		if positionals > 0 {
+			positionals--
+			continue
+		}
+		if !spec.untilDashDash && !spec.shellOnly && !spec.requireCommandFlag {
+			break
 		}
 	}
 	return "", false
+}
+
+// joinLauncherArgs preserves token boundaries when the nested command is parsed again.
+func joinLauncherArgs(tokens []string) string {
+	quoted := make([]string, len(tokens))
+	for k, t := range tokens {
+		if strings.ContainsAny(t, " \t\n;|&()<>'\"\\`") {
+			t = "'" + strings.ReplaceAll(t, "'", `'\''`) + "'"
+		}
+		quoted[k] = t
+	}
+	return strings.Join(quoted, " ")
 }
 
 // gitCommandWithoutGlobalOptions rewrites `git -C dir -c k=v push ...` to

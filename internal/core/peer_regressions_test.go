@@ -270,3 +270,14 @@ func TestPeerRegression_RmCatastrophicTraversal(t *testing.T) {
 		{`rm -rf /tmp/foo/../scratch`, core.DecisionCaution},
 	})
 }
+
+func TestPeerRegression_LauncherArgumentOwnershipAndQuoting(t *testing.T) {
+	runPeerCases(t, policy.NewEvaluator(nil), []peerCase{
+		{`flock /tmp/l ionice -c 3 rm -r ~`, core.DecisionBlocked},
+		{`flock /tmp/l git -c a=b push --force`, core.DecisionCaution},
+		{`runuser -u bob ionice -c 3 rm -r /etc`, core.DecisionBlocked},
+		{`uv run bash -c 'rm -r ~'`, core.DecisionBlocked},
+		{`mise exec -- bash -c 'rm -r ~'`, core.DecisionBlocked},
+		{`uv run bash -c 'git status; rm -r ~'`, core.DecisionBlocked},
+	})
+}
