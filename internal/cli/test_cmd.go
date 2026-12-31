@@ -31,7 +31,9 @@ var testClassifyCmd = &cobra.Command{
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		command := strings.Join(args, " ")
-		return runTestClassify(command)
+		jsonOutput, _ := cmd.Flags().GetBool("json")
+		profile, _ := cmd.Flags().GetString("profile")
+		return runTestClassifyWithOptions(command, jsonOutput, profile)
 	},
 }
 
@@ -46,6 +48,8 @@ var testInspectCmd = &cobra.Command{
 }
 
 func init() {
+	testClassifyCmd.Flags().Bool("json", false, "Emit versioned, command-free JSON")
+	testClassifyCmd.Flags().String("profile", "", "Evaluate profile without judge (current, relaxed, balanced, strict)")
 	testCmd.AddCommand(testClassifyCmd)
 	testCmd.AddCommand(testInspectCmd)
 	rootCmd.AddCommand(testCmd)
@@ -53,6 +57,10 @@ func init() {
 
 // runTestClassify performs a dry-run classification of a command.
 func runTestClassify(command string) error {
+	return runTestClassifyWithOptions(command, false, "")
+}
+
+func runTestClassifyWithOptions(command string, jsonOutput bool, profile string) error {
 	cwd, _ := os.Getwd()
 
 	req := core.ShellRequest{
@@ -65,10 +73,18 @@ func runTestClassify(command string) error {
 	if err != nil {
 		return err
 	}
+	cfg, err := diagnosticProfile(profile, snapshot.Config)
+	if err != nil {
+		return err
+	}
 	req.URLPolicy = snapshot.URLs
 	result, err := core.Classify(req, snapshot.Evaluator)
 	if err != nil {
 		return fmt.Errorf("classification error: %w", err)
+	}
+
+	if jsonOutput {
+		return writeClassifierJSON(os.Stdout, command, result, cfg)
 	}
 
 	// Print the result.
@@ -77,6 +93,9 @@ func runTestClassify(command string) error {
 	fmt.Printf("  Command:    %s\n", command)
 	fmt.Printf(fmtDecision, result.Decision)
 	fmt.Printf(fmtReason, result.Reason)
+	if profile != "" {
+		fmt.Printf("  Profile:    %s (no judge)\n  Effective:  %s\n", cfg.Profile, diagnosticSummary(result, cfg).EffectiveDecision)
+	}
 	fmt.Printf("  Analysis:   %s\n", result.Evidence.Status)
 	if len(result.Evidence.Codes) > 0 {
 		fmt.Printf("  Evidence:   %s\n", strings.Join(result.Evidence.Codes, ", "))

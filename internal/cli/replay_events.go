@@ -17,30 +17,49 @@ import (
 )
 
 type replayEventsOptions struct {
-	dbPath string
-	limit  int
-	json   bool
-	top    int
+	dbPath  string
+	limit   int
+	json    bool
+	top     int
+	profile string
 }
 
 type replayEventsReport struct {
-	Total                          int                         `json:"total"`
-	HistoricalByDecision           map[string]int              `json:"historical_by_decision"`
-	CurrentByDecision              map[string]int              `json:"current_by_decision"`
-	DecisionMatrix                 map[string]map[string]int   `json:"decision_matrix"`
-	HistoricalApprovalEvents       int                         `json:"historical_approval_events"`
-	CurrentApprovalEvents          int                         `json:"current_approval_events"`
-	DedupedApprovalPromptKeys      int                         `json:"deduped_approval_prompt_keys"`
-	EstimatedLivePromptKeys        int                         `json:"estimated_live_prompt_keys"`
-	ReplayDriftApprovalEvents      int                         `json:"replay_drift_approval_events"`
-	ReplayDriftPromptKeys          int                         `json:"replay_drift_prompt_keys"`
-	ReplayArtifactApprovalEvents   int                         `json:"replay_artifact_approval_events"`
-	ReplayArtifactPromptKeys       int                         `json:"replay_artifact_prompt_keys"`
-	ArtifactAdjustedLivePromptKeys int                         `json:"artifact_adjusted_live_prompt_keys"`
-	RemainingClusters              []replayEventsCluster       `json:"remaining_clusters"`
-	ReplayDriftClusters            []replayEventsCluster       `json:"replay_drift_clusters"`
-	ReplayArtifactClusters         []replayEventsCluster       `json:"replay_artifact_clusters"`
-	ClassificationErrors           []replayClassificationError `json:"classification_errors,omitempty"`
+	UnreplayableEvents                   int                         `json:"unreplayable_events"`
+	UnrecognizedHistoricalDecisionEvents int                         `json:"unrecognized_historical_decision_events"`
+	NonShellEvents                       int                         `json:"non_shell_events"`
+	ComparableUniqueKeys                 int                         `json:"comparable_unique_keys"`
+	ComparableHistoricalApprovalKeys     int                         `json:"comparable_historical_approval_keys"`
+	ComparableCurrentApprovalKeys        int                         `json:"comparable_current_approval_keys"`
+	ComparableExcludedEvents             int                         `json:"comparable_excluded_events"`
+	Profile                              string                      `json:"profile"`
+	ClassifiedEvents                     int                         `json:"classified_events"`
+	ComparableEvents                     int                         `json:"comparable_events"`
+	RedactedEvents                       int                         `json:"redacted_events"`
+	TruncatedEvents                      int                         `json:"truncated_events"`
+	UnknownSimpleEvents                  int                         `json:"unknown_simple_events"`
+	AnalysisByStatus                     map[string]int              `json:"analysis_by_status"`
+	MandatoryReasonCounts                map[string]int              `json:"mandatory_reason_counts"`
+	ComparableNewApprovalPromptKeys      int                         `json:"comparable_new_approval_prompt_keys"`
+	ComparableHistoricalApprovalEvents   int                         `json:"comparable_historical_approval_events"`
+	ComparableCurrentApprovalEvents      int                         `json:"comparable_current_approval_events"`
+	Total                                int                         `json:"total"`
+	HistoricalByDecision                 map[string]int              `json:"historical_by_decision"`
+	CurrentByDecision                    map[string]int              `json:"current_by_decision"`
+	DecisionMatrix                       map[string]map[string]int   `json:"decision_matrix"`
+	HistoricalApprovalEvents             int                         `json:"historical_approval_events"`
+	CurrentApprovalEvents                int                         `json:"current_approval_events"`
+	DedupedApprovalPromptKeys            int                         `json:"deduped_approval_prompt_keys"`
+	EstimatedLivePromptKeys              int                         `json:"estimated_live_prompt_keys"`
+	ReplayDriftApprovalEvents            int                         `json:"replay_drift_approval_events"`
+	ReplayDriftPromptKeys                int                         `json:"replay_drift_prompt_keys"`
+	ReplayArtifactApprovalEvents         int                         `json:"replay_artifact_approval_events"`
+	ReplayArtifactPromptKeys             int                         `json:"replay_artifact_prompt_keys"`
+	ArtifactAdjustedLivePromptKeys       int                         `json:"artifact_adjusted_live_prompt_keys"`
+	RemainingClusters                    []replayEventsCluster       `json:"remaining_clusters"`
+	ReplayDriftClusters                  []replayEventsCluster       `json:"replay_drift_clusters"`
+	ReplayArtifactClusters               []replayEventsCluster       `json:"replay_artifact_clusters"`
+	ClassificationErrors                 []replayClassificationError `json:"classification_errors,omitempty"`
 }
 
 type replayEventsCluster struct {
@@ -80,6 +99,8 @@ func init() {
 	testReplayEventsCmd.Flags().IntVar(&replayEventsOpts.limit, "limit", 0, "Maximum number of events to replay (0 = all)")
 	testReplayEventsCmd.Flags().BoolVar(&replayEventsOpts.json, "json", false, "Emit JSON")
 	testReplayEventsCmd.Flags().IntVar(&replayEventsOpts.top, "top", 20, "Number of clusters to show per cluster type (0 = all)")
+	testReplayEventsCmd.Flags().StringVar(&replayEventsOpts.profile, "profile", "",
+		"Evaluate profile without judge (default: structural only; current, relaxed, balanced, strict)")
 	testCmd.AddCommand(testReplayEventsCmd)
 }
 
@@ -104,13 +125,20 @@ func runReplayEvents(opts *replayEventsOptions) error {
 		return statErr
 	}
 
-	database, err := db.OpenDB(dbPath)
+	cfg, err := diagnosticProfile(opts.profile, snapshot.Config)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = database.Close() }()
+	if opts.profile == "" {
+		cfg = nil
+	}
+	database, cleanup, err := openReplaySnapshot(dbPath)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
 
-	report, err := buildReplayEventsReport(database, snapshot.Evaluator, snapshot.URLs, opts.limit, opts.top)
+	report, err := buildReplayEventsReport(database, snapshot.Evaluator, snapshot.URLs, opts.limit, opts.top, cfg)
 	if err != nil {
 		return err
 	}
@@ -124,33 +152,42 @@ func runReplayEvents(opts *replayEventsOptions) error {
 	return nil
 }
 
-func buildReplayEventsReport(database *db.DB, evaluator core.PolicyEvaluator, urls *core.URLPolicy, limit, top int) (*replayEventsReport, error) {
+func buildReplayEventsReport(
+	database *db.DB, evaluator core.PolicyEvaluator, urls *core.URLPolicy, limit, top int, cfg *config.Config,
+) (*replayEventsReport, error) {
 	events, err := database.ListEventsForReplay(limit)
 	if err != nil {
 		return nil, err
 	}
 
 	report := &replayEventsReport{
-		HistoricalByDecision: make(map[string]int),
-		CurrentByDecision:    make(map[string]int),
-		DecisionMatrix:       make(map[string]map[string]int),
+		HistoricalByDecision:  make(map[string]int),
+		CurrentByDecision:     make(map[string]int),
+		DecisionMatrix:        make(map[string]map[string]int),
+		Profile:               "structural",
+		AnalysisByStatus:      make(map[string]int),
+		MandatoryReasonCounts: make(map[string]int),
 	}
+	if cfg != nil {
+		report.Profile = cfg.Profile
+	}
+	comparison := replayComparableKeys{all: make(map[string]bool), old: make(map[string]bool), current: make(map[string]bool)}
 	clusters := make(map[string]*replayEventsCluster)
 	driftClusters := make(map[string]*replayEventsCluster)
 	artifactClusters := make(map[string]*replayEventsCluster)
 	approvalPromptKeys := make(map[string]bool)
 	driftPromptKeys := make(map[string]bool)
 	artifactPromptKeys := make(map[string]bool)
+	liveKeys := make(map[string]bool)
+	adjustedKeys := make(map[string]bool)
 
 	for i := range events {
 		event := &events[i]
-		oldDecision := normalizeReplayDecision(event.Decision)
-		report.Total++
-		report.HistoricalByDecision[oldDecision]++
-		if oldDecision == string(core.DecisionApproval) {
-			report.HistoricalApprovalEvents++
+		oldDecision := recordHistoricalDecision(report, event.Decision)
+		if !replayableShellEvent(report, event) {
+			continue
 		}
-
+		excluded := recordReplayArtifactMarkers(report, event.Command)
 		result, err := core.Classify(core.ShellRequest{
 			RawCommand: event.Command,
 			Cwd:        event.Cwd,
@@ -161,18 +198,17 @@ func buildReplayEventsReport(database *db.DB, evaluator core.PolicyEvaluator, ur
 		if err != nil {
 			report.ClassificationErrors = append(report.ClassificationErrors, replayClassificationError{
 				EventID: event.ID,
-				Error:   err.Error(),
+				Error:   db.ScrubCredentials(err.Error()),
 			})
 			continue
 		}
 
-		newDecision := string(result.Decision)
-		report.CurrentByDecision[newDecision]++
-		if report.DecisionMatrix[oldDecision] == nil {
-			report.DecisionMatrix[oldDecision] = make(map[string]int)
+		recordReplayEvidence(report, result)
+		result = replayProfileResult(result, cfg)
+		if !excluded && !isReplayDriftApprovalCandidate(result) && knownReplayDecision(oldDecision) {
+			comparison.record(report, result, oldDecision)
 		}
-		report.DecisionMatrix[oldDecision][newDecision]++
-
+		recordDecisionMatrix(report, oldDecision, result.Decision)
 		if result.Decision == core.DecisionApproval {
 			report.CurrentApprovalEvents++
 			approvalPromptKeys[result.DecisionKey] = true
@@ -182,23 +218,26 @@ func buildReplayEventsReport(database *db.DB, evaluator core.PolicyEvaluator, ur
 				addReplayCluster(driftClusters, event, result, oldDecision)
 				continue
 			}
+			liveKeys[result.DecisionKey] = true
 			if fingerprint, ok := replayArtifactFingerprint(event.Command, result); ok {
 				report.ReplayArtifactApprovalEvents++
 				artifactPromptKeys[result.DecisionKey] = true
 				addReplayArtifactCluster(artifactClusters, event, result, oldDecision, fingerprint)
 				continue
 			}
+			adjustedKeys[result.DecisionKey] = true
 		}
 		if result.Decision == core.DecisionApproval || result.Decision == core.DecisionCaution {
 			addReplayCluster(clusters, event, result, oldDecision)
 		}
 	}
 
+	comparison.finish(report)
 	report.DedupedApprovalPromptKeys = len(approvalPromptKeys)
 	report.ReplayDriftPromptKeys = len(driftPromptKeys)
 	report.ReplayArtifactPromptKeys = len(artifactPromptKeys)
-	report.EstimatedLivePromptKeys = report.DedupedApprovalPromptKeys - report.ReplayDriftPromptKeys
-	report.ArtifactAdjustedLivePromptKeys = report.EstimatedLivePromptKeys - report.ReplayArtifactPromptKeys
+	report.EstimatedLivePromptKeys = len(liveKeys)
+	report.ArtifactAdjustedLivePromptKeys = len(adjustedKeys)
 	report.RemainingClusters = sortedReplayClusters(clusters, top)
 	report.ReplayDriftClusters = sortedReplayClusters(driftClusters, top)
 	report.ReplayArtifactClusters = sortedReplayClusters(artifactClusters, top)
@@ -336,7 +375,12 @@ func sortedReplayClusters(clusters map[string]*replayEventsCluster, top int) []r
 
 func printReplayEventsReport(report *replayEventsReport) {
 	fmt.Println("Classifier replay audit")
-	fmt.Printf("Events replayed: %d\n", report.Total)
+	fmt.Printf("Profile: %s (no judge); comparable: %d / %d; redacted: %d; truncated: %d; unknown simple: %d\n",
+		report.Profile, report.ComparableEvents, report.Total, report.RedactedEvents, report.TruncatedEvents, report.UnknownSimpleEvents)
+	fmt.Printf("Comparable newly approval-required keys: %d\n", report.ComparableNewApprovalPromptKeys)
+	fmt.Printf("Events replayed: %d (selected: %d)\n", report.ClassifiedEvents, report.Total)
+	fmt.Printf("Non-shell: %d; unreplayable: %d; unrecognized historical decisions: %d\n",
+		report.NonShellEvents, report.UnreplayableEvents, report.UnrecognizedHistoricalDecisionEvents)
 	fmt.Printf("Historical APPROVAL events: %d\n", report.HistoricalApprovalEvents)
 	fmt.Printf("Current APPROVAL events: %d\n", report.CurrentApprovalEvents)
 	fmt.Printf("Deduped approval prompt keys: %d\n", report.DedupedApprovalPromptKeys)

@@ -57,6 +57,13 @@ jobs:
       - name: Run quality gate (fmt, vet, lint, build, mod-tidy, actionlint, test, vuln)
         run: just check-local
 
+      - name: Bounded classification fuzzing
+        timeout-minutes: 3
+        run: |
+          duration=10s
+          if [ "${{ github.event_name }}" = "schedule" ]; then duration=60s; fi
+          go test ./internal/core -run '^$' -fuzz '^FuzzClassificationEvidence$' -fuzztime="$duration" -parallel=2
+
       - name: Enforce suppression budgets
         run: just budgets
 
