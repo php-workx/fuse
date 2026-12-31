@@ -217,12 +217,15 @@ func builtinRuleTags() map[string]ruleMetadata { //nolint:funlen,maintidx // tag
 		"builtin:paas:netlify-delete": {tags: []string{"paas", "netlify"}, keywords: []string{"netlify"}},
 
 		// === Filesystem ===
-		"builtin:fs:rm-rf":        {tags: []string{"filesystem"}, keywords: []string{"rm"}},
-		"builtin:fs:rm-split-rf":  {tags: []string{"filesystem"}, keywords: []string{"rm"}},
-		"builtin:fs:rm-long-rf":   {tags: []string{"filesystem"}, keywords: []string{"rm"}},
-		"builtin:fs:find-delete":  {tags: []string{"filesystem"}, keywords: []string{"find"}},
-		"builtin:fs:find-exec-rm": {tags: []string{"filesystem"}, keywords: []string{"find"}},
-		"builtin:fs:shred":        {tags: []string{"filesystem"}, keywords: []string{"shred"}},
+		"builtin:fs:recursive-helper": {tags: []string{"filesystem"}, keywords: []string{"rimraf", "del-cli"}},
+		"builtin:fs:trash-empty":      {tags: []string{"filesystem"}, keywords: []string{"trash"}},
+		"builtin:fs:sensitive-target": {tags: []string{"filesystem"}, keywords: []string{"rimraf", "del-cli", "trash", "tar"}},
+		"builtin:fs:rm-rf":            {tags: []string{"filesystem"}, keywords: []string{"rm"}},
+		"builtin:fs:rm-split-rf":      {tags: []string{"filesystem"}, keywords: []string{"rm"}},
+		"builtin:fs:rm-long-rf":       {tags: []string{"filesystem"}, keywords: []string{"rm"}},
+		"builtin:fs:find-delete":      {tags: []string{"filesystem"}, keywords: []string{"find"}},
+		"builtin:fs:find-exec-rm":     {tags: []string{"filesystem"}, keywords: []string{"find"}},
+		"builtin:fs:shred":            {tags: []string{"filesystem"}, keywords: []string{"shred"}},
 
 		// === Interpreters ===
 		"builtin:interp:python-file": {tags: []string{"interpreter", "python"}, keywords: []string{"python"}},

@@ -106,12 +106,17 @@ var launcherSpecs = map[string]launcherSpec{
 	"conda":      condaRunSpec,
 	"mamba":      condaRunSpec,
 	"micromamba": condaRunSpec,
-	"npx":        {valueFlags: flagSet("-p", launcherFlagPackage), shellFlags: flagSet("-c", "--call")},
-	"bunx":       {valueFlags: flagSet("-p", launcherFlagPackage)},
-	"pnpm":       {subcommands: []string{"exec", "dlx"}, valueFlags: flagSet("-C", "--dir", "--filter", "-F")},
-	"yarn":       {subcommands: []string{"exec", "dlx"}},
-	"dotenv":     {valueFlags: flagSet("-e", "-v", "-c")},
-	"dotenvx":    {subcommands: []string{"run"}, valueFlags: flagSet("-f", launcherFlagEnvFile, "-e", "--env", "--convention")},
+	"npm": {
+		subcommands: []string{"exec"},
+		valueFlags:  flagSet("--package", "-w", "--workspace", "--script-shell", "--prefix", "--cache", "--registry"),
+		shellFlags:  flagSet("-c", "--call"),
+	},
+	"npx":     {valueFlags: flagSet("-p", launcherFlagPackage), shellFlags: flagSet("-c", "--call")},
+	"bunx":    {valueFlags: flagSet("-p", launcherFlagPackage)},
+	"pnpm":    {subcommands: []string{"exec", "dlx"}, valueFlags: flagSet("-C", "--dir", "--filter", "-F")},
+	"yarn":    {subcommands: []string{"exec", "dlx"}},
+	"dotenv":  {valueFlags: flagSet("-e", "-v", "-c")},
+	"dotenvx": {subcommands: []string{"run"}, valueFlags: flagSet("-f", launcherFlagEnvFile, "-e", "--env", "--convention")},
 	"doppler": {
 		subcommands: []string{"run"},
 		valueFlags:  flagSet("-p", launcherFlagProject, "-c", "--config", "--fallback", "--mount", "--mount-format", "--token"),
@@ -156,7 +161,7 @@ func handleLauncher(ctx context.Context, tokens []string, i, depth int, firstTok
 	if !ok {
 		return false
 	}
-	result.Outer = strings.Join(append([]string{firstToken}, tokens[i+1:]...), " ")
+	result.Outer = targetAwareArgv(append([]string{firstToken}, tokens[i+1:]...))
 	appendInnerCommand(ctx, result, innerCmd, depth, true)
 	if spec.escalate {
 		result.EscalateClassification = true

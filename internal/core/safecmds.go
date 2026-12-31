@@ -99,7 +99,7 @@ var unconditionalSafePrefixes = []string{
 	"codex --help", "codex exec --help", "codex features",
 	// Version / info
 	"node --version", "python --version", "go version",
-	"rustc --version", "cargo --version", "npm --version",
+	"rustc --version", "cargo --version", "npm --version", "npm -v",
 	"git --version", "terraform --version", "aws --version",
 	"gcloud --version", "az --version",
 }

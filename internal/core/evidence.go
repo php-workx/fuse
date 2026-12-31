@@ -178,13 +178,20 @@ func finalizeLegacyEvidence(e *AnalysisEvidence, failClosed, extractionIncomplet
 	}
 }
 
+func evidenceFloorReason(floor Decision) string {
+	if floor == DecisionBlocked {
+		return "non-overridable safety restriction (blocked)"
+	}
+	return "analysis incomplete (approval required)"
+}
+
 func (sub *SubCommandResult) finalizeEvidence() {
 	finalizeLegacyEvidence(&sub.Evidence, sub.FailClosed, sub.ExtractionIncomplete)
 	if sub.Evidence.Status == AnalysisIncomplete {
 		sub.FailClosed = true
 	}
 	if floor := sub.Evidence.Floor(); DecisionSeverity(sub.Decision) < DecisionSeverity(floor) {
-		sub.Decision, sub.Reason, sub.RuleID = floor, "analysis incomplete (approval required)", ""
+		sub.Decision, sub.Reason, sub.RuleID = floor, evidenceFloorReason(floor), ""
 	}
 }
 
@@ -194,8 +201,8 @@ func (r *ClassifyResult) finalizeEvidence(req ShellRequest) {
 		r.FailClosed = true
 	}
 	if floor := r.AnalysisFloor(); DecisionSeverity(r.Decision) < DecisionSeverity(floor) {
-		r.Decision, r.Reason, r.RuleID = floor, "analysis incomplete (approval required)", ""
-		if r.Evidence.Status != AnalysisIncomplete && slices.Contains(r.Evidence.Codes, EvidenceSensitiveRedirect) {
+		r.Decision, r.Reason, r.RuleID = floor, evidenceFloorReason(floor), ""
+		if floor == DecisionApproval && r.Evidence.Status != AnalysisIncomplete && slices.Contains(r.Evidence.Codes, EvidenceSensitiveRedirect) {
 			r.Reason = "sensitive output redirection requires approval"
 		}
 	}

@@ -212,7 +212,7 @@ func classificationNormalizeRecursive(ctx context.Context, subCommand string, de
 	remaining := make([]string, 0, len(tokens)-i)
 	remaining = append(remaining, firstToken)
 	remaining = append(remaining, tokens[i+1:]...)
-	result.Outer = strings.Join(remaining, " ")
+	result.Outer = targetAwareArgv(remaining)
 
 	return result
 }

@@ -51,3 +51,9 @@ func (e *Evaluator) IsSafeJustRecipe(recipe string) bool {
 	}
 	return e.safeJust[recipe]
 }
+
+// EvaluateBuiltinMatches supplies original argv only to independent AST target
+// intents; ordinary built-in patterns always receive the sanitized command.
+func (e *Evaluator) EvaluateBuiltinMatches(sanitized, targetArgv string) (*core.BuiltinMatch, []core.BuiltinMatch) {
+	return evaluateBuiltinMatches(sanitized, targetArgv, e.disabledIDs, e.disabledTags, e.tagOverrides, e.ruleIndex)
+}
