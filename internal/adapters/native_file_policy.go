@@ -27,11 +27,6 @@ func isNativeClaudeFileTool(toolName string) bool {
 
 // handleNativeFileTool checks native agent file operations directly rather than as shell commands.
 func handleNativeFileTool(req HookRequest, stderr io.Writer, cfg *config.Config, dryRun bool) int {
-	// Native file tools don't use tag_overrides — dryrun always allows.
-	if dryRun {
-		return 0
-	}
-
 	if len(req.ToolInput) == 0 {
 		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Missing tool_input. Do not retry this exact command. Ask the user for guidance.")
 		return 2
@@ -47,6 +42,10 @@ func handleNativeFileTool(req HookRequest, stderr io.Writer, cfg *config.Config,
 		return 2
 	}
 
+	// Valid native file requests are non-enforcing in dryrun.
+	if dryRun {
+		return 0
+	}
 	result := classifyNativeFilePaths(req.ToolName, paths, req.Cwd)
 	switch result.Decision {
 	case core.DecisionSafe:

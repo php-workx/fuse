@@ -23,12 +23,17 @@ func (e *mcpFrameTooLargeError) Error() string {
 
 func readMCPFrame(r *bufio.Reader) ([]byte, error) {
 	contentLength := -1
+	headerBytes := 0
 	for {
-		line, err := r.ReadString('\n')
+		chunk, err := r.ReadSlice('\n')
 		if err != nil {
 			return nil, err
 		}
-		line = strings.TrimRight(line, "\r\n")
+		headerBytes += len(chunk)
+		if headerBytes > 8192 {
+			return nil, fmt.Errorf("MCP headers exceed size limit")
+		}
+		line := strings.TrimRight(string(chunk), "\r\n")
 		if line == "" {
 			break
 		}
@@ -38,9 +43,15 @@ func readMCPFrame(r *bufio.Reader) ([]byte, error) {
 			return nil, fmt.Errorf("invalid MCP header line %q", line)
 		}
 		if strings.EqualFold(strings.TrimSpace(name), "Content-Length") {
+			if contentLength != -1 {
+				return nil, fmt.Errorf("duplicate Content-Length header")
+			}
 			n, err := strconv.Atoi(strings.TrimSpace(value))
 			if err != nil {
 				return nil, fmt.Errorf("invalid content length: %w", err)
+			}
+			if n < 0 {
+				return nil, fmt.Errorf("invalid negative Content-Length")
 			}
 			contentLength = n
 		}
@@ -75,6 +86,9 @@ func decodeJSONRPC(payload []byte) (jsonRPCMessage, error) {
 	var msg jsonRPCMessage
 	if err := json.Unmarshal(payload, &msg); err != nil {
 		return nil, err
+	}
+	if msg == nil {
+		return nil, fmt.Errorf("JSON-RPC message must be an object")
 	}
 	return msg, nil
 }

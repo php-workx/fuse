@@ -47,6 +47,10 @@ var mcpDestructivePatterns = []*regexp.Regexp{
 
 // ClassifyMCPTool classifies an MCP tool call using two-layer analysis (§6.6).
 func ClassifyMCPTool(toolName string, args map[string]interface{}) Decision {
+	return ClassifyMCPToolWithURLPolicy(toolName, args, nil)
+}
+
+func ClassifyMCPToolWithURLPolicy(toolName string, args map[string]interface{}, p *URLPolicy) Decision {
 	actionName := normalizeMCPToolName(toolName)
 
 	// Layer 1: Tool name prefix matching.
@@ -71,7 +75,7 @@ func ClassifyMCPTool(toolName string, args map[string]interface{}) Decision {
 	// Layer 3: URL inspection in arguments (SEC-006).
 	urlDecision := DecisionSafe
 	if args != nil {
-		if d, _ := InspectURLsInArgs(args); d != "" {
+		if d, _ := inspectURLsInArgs(args, p); d != "" {
 			urlDecision = d
 		}
 	}

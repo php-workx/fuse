@@ -66,5 +66,10 @@ profile: %s
 # log:     auto-approve and log (default)
 # approve: ask for confirmation
 # caution_fallback: log
+
+# Last-known-good policy fallback (valid primary is always preferred)
+# policy_lkg:
+#   enabled: true
+#   max_age_days: 7
 `, profile)) + "\n"
 }

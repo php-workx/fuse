@@ -19,6 +19,7 @@ import (
 	"github.com/php-workx/fuse/internal/db"
 	"github.com/php-workx/fuse/internal/judge"
 	"github.com/php-workx/fuse/internal/policy"
+	"github.com/php-workx/fuse/internal/runtimepolicy"
 )
 
 const (
@@ -418,57 +419,32 @@ func checkJudgeAvailability() checkResult {
 // checkPolicyYAML checks that policy.yaml is valid if present. Uses LKG fallback
 // and reports when the fallback is active (ECO-009: loud LKG warning).
 func checkPolicyYAML() checkResult {
-	policyPath := config.PolicyPath()
-
-	if _, err := os.Stat(policyPath); os.IsNotExist(err) {
-		return checkResult{
-			name:   checkNamePolicyYAML,
-			status: "PASS",
-			detail: "not present (using built-in rules only)",
-		}
+	if _, err := runtimepolicy.LoadMode(); err != nil {
+		return checkResult{name: checkNamePolicyYAML, status: "FAIL", detail: err.Error()}
 	}
-
-	// Try primary policy first.
-	pol, err := policy.LoadPolicy(policyPath)
-	if err == nil {
-		policyHash := computePolicyHash(policyPath)
-		return checkResult{
-			name:   checkNamePolicyYAML,
-			status: "PASS",
-			detail: fmt.Sprintf("%d rules loaded (version: %s, hash: %s)", len(pol.Rules), pol.Version, policyHash),
-		}
-	}
-
-	// Primary failed — try loading LKG with the same validation used at runtime.
-	lkgCfg, lkgErr := policy.LoadLKG(policyPath+".lkg", 7*24*time.Hour)
-	if lkgErr != nil {
-		return checkResult{
-			name:   checkNamePolicyYAML,
-			status: "FAIL",
-			detail: fmt.Sprintf("error loading policy: %v (LKG fallback unavailable: %v)", err, lkgErr),
-		}
-	}
-
-	// LKG is valid and loadable — report warning with active policy hash.
-	lkgHash := computePolicyHash(policyPath + ".lkg")
-	return checkResult{
-		name:   checkNamePolicyYAML,
-		status: "WARN",
-		detail: fmt.Sprintf("WARNING: using fallback policy (policy.yaml has errors: %v). Active LKG hash: %s, %d rules", err, lkgHash, len(lkgCfg.Rules)),
-	}
-}
-
-// computePolicyHash returns a short SHA-256 hash of a policy file for identification.
-func computePolicyHash(path string) string {
-	data, err := os.ReadFile(path)
+	snapshot, err := runtimepolicy.Load(false)
 	if err != nil {
-		return "unknown"
+		return checkResult{name: checkNamePolicyYAML, status: "FAIL", detail: err.Error(), fixHint: "Repair the configuration or policy and rerun fuse doctor"}
 	}
-	h := sha256.Sum256(data)
-	return fmt.Sprintf("%x", h[:4]) // 4 bytes = 8 hex chars
+	pol := snapshot.Policy
+	path := config.PolicyPath()
+	switch pol.State {
+	case policy.StateDefault:
+		return checkResult{name: checkNamePolicyYAML, status: "PASS", detail: fmt.Sprintf("default: %s not present (using built-in rules only)", path)}
+	case policy.StateLKG:
+		return checkResult{
+			name: checkNamePolicyYAML, status: "WARN",
+			detail:  fmt.Sprintf("last_known_good: %s, age %s, %d rules, hash %s", path, pol.Age.Truncate(time.Second), len(pol.Policy.Rules), pol.Revision[:12]),
+			fixHint: "Repair the primary policy before its LKG expires",
+		}
+	default:
+		return checkResult{
+			name: checkNamePolicyYAML, status: "PASS",
+			detail: fmt.Sprintf("primary: %s, %d rules loaded (version: %s, hash: %s)", path, len(pol.Policy.Rules), pol.Policy.Version, pol.Revision[:12]),
+		}
+	}
 }
 
-// checkClaudeSettings checks that Claude Code's settings.json has the fuse hook.
 func checkClaudeSettings() checkResult {
 	settingsPath := claudeSettingsPath()
 

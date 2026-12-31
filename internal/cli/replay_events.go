@@ -13,6 +13,7 @@ import (
 	"github.com/php-workx/fuse/internal/config"
 	"github.com/php-workx/fuse/internal/core"
 	"github.com/php-workx/fuse/internal/db"
+	"github.com/php-workx/fuse/internal/runtimepolicy"
 )
 
 type replayEventsOptions struct {
@@ -83,12 +84,16 @@ func init() {
 }
 
 func runReplayEvents(opts *replayEventsOptions) error {
+	snapshot, err := runtimepolicy.Load(false)
+	if err != nil {
+		return err
+	}
 	dbPath := opts.dbPath
 	if dbPath == "" {
 		dbPath = config.DBPath()
 	}
-	if _, err := os.Stat(dbPath); err != nil {
-		if os.IsNotExist(err) {
+	if _, statErr := os.Stat(dbPath); statErr != nil {
+		if os.IsNotExist(statErr) {
 			if opts.json {
 				fmt.Println("{}")
 			} else {
@@ -96,7 +101,7 @@ func runReplayEvents(opts *replayEventsOptions) error {
 			}
 			return nil
 		}
-		return err
+		return statErr
 	}
 
 	database, err := db.OpenDB(dbPath)
@@ -105,7 +110,7 @@ func runReplayEvents(opts *replayEventsOptions) error {
 	}
 	defer func() { _ = database.Close() }()
 
-	report, err := buildReplayEventsReport(database, loadPolicyEvaluator(), opts.limit, opts.top)
+	report, err := buildReplayEventsReport(database, snapshot.Evaluator, snapshot.URLs, opts.limit, opts.top)
 	if err != nil {
 		return err
 	}
@@ -119,7 +124,7 @@ func runReplayEvents(opts *replayEventsOptions) error {
 	return nil
 }
 
-func buildReplayEventsReport(database *db.DB, evaluator core.PolicyEvaluator, limit, top int) (*replayEventsReport, error) {
+func buildReplayEventsReport(database *db.DB, evaluator core.PolicyEvaluator, urls *core.URLPolicy, limit, top int) (*replayEventsReport, error) {
 	events, err := database.ListEventsForReplay(limit)
 	if err != nil {
 		return nil, err
@@ -151,6 +156,7 @@ func buildReplayEventsReport(database *db.DB, evaluator core.PolicyEvaluator, li
 			Cwd:        event.Cwd,
 			Source:     event.Source,
 			SessionID:  event.SessionID,
+			URLPolicy:  urls,
 		}, evaluator)
 		if err != nil {
 			report.ClassificationErrors = append(report.ClassificationErrors, replayClassificationError{

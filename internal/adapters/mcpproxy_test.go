@@ -322,7 +322,7 @@ rules:
 		},
 	}
 
-	forward, response, err := interceptToolCall(msg)
+	forward, response, err := interceptToolCall(msg, false)
 	if err != nil {
 		t.Fatalf("interceptToolCall: %v", err)
 	}

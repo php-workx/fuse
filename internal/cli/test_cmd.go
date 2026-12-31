@@ -8,9 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/php-workx/fuse/internal/config"
 	"github.com/php-workx/fuse/internal/core"
-	"github.com/php-workx/fuse/internal/policy"
+	"github.com/php-workx/fuse/internal/runtimepolicy"
 )
 
 // Format strings for classification/inspection output.
@@ -62,10 +61,12 @@ func runTestClassify(command string) error {
 		Source:     "test",
 	}
 
-	// Load policy if available.
-	evaluator := loadPolicyEvaluator()
-
-	result, err := core.Classify(req, evaluator)
+	snapshot, err := runtimepolicy.Load(false)
+	if err != nil {
+		return err
+	}
+	req.URLPolicy = snapshot.URLs
+	result, err := core.Classify(req, snapshot.Evaluator)
 	if err != nil {
 		return fmt.Errorf("classification error: %w", err)
 	}
@@ -142,18 +143,6 @@ func runTestInspect(path string) error {
 	}
 
 	return nil
-}
-
-// loadPolicyEvaluator loads the policy evaluator from disk.
-func loadPolicyEvaluator() core.PolicyEvaluator {
-	policyPath := config.PolicyPath()
-	if _, err := os.Stat(policyPath); err == nil {
-		pol, err := policy.LoadPolicy(policyPath)
-		if err == nil {
-			return policy.NewEvaluator(pol)
-		}
-	}
-	return policy.NewEvaluator(nil)
 }
 
 // isAbsPath returns true if the path is absolute.

@@ -133,3 +133,48 @@ func writeConfigFixture(t *testing.T, contents string) string {
 	}
 	return path
 }
+
+func TestPolicyLKGConfigRejectsInvalidExplicitValues(t *testing.T) {
+	for _, body := range []string{"policy_lkg: {max_age_days: 0}", "policy_lkg: {max_age_days: -1}", "policy_lkg: {max_age_days: 366}", "policy_lkg: {enabled: null}", "policy_lkg: {enabled: 'false'}", "policy_lkg: null"} {
+		t.Run(body, func(t *testing.T) {
+			if _, err := LoadConfig(writeConfigFixture(t, body)); err == nil {
+				t.Fatal("accepted invalid LKG configuration")
+			}
+		})
+	}
+}
+
+func TestConfigRejectsNonMappingAndExtraDocuments(t *testing.T) {
+	for _, body := range []string{"null", "[]", "profile: relaxed\n---\nprofile: strict", "unknown_config: true"} {
+		t.Run(body, func(t *testing.T) {
+			if _, err := LoadConfig(writeConfigFixture(t, body)); err == nil {
+				t.Fatal("accepted invalid configuration")
+			}
+		})
+	}
+}
+
+func TestJudgeConfigRejectsInvalidSecuritySettings(t *testing.T) {
+	for _, body := range []string{
+		"llm_judge: {mode: activ}", "llm_judge: {mode: ' ACTIVE '}", "llm_judge: {mode: null}", "llm_judge: {provider: bogus}", "llm_judge: {timeout: 0s}", "llm_judge: {timeout: invalid}", "llm_judge: {upgrade_threshold: -1}", "llm_judge: {downgrade_threshold: 1.1}", "llm_judge: {downgrade_threshold: .nan}", "llm_judge: {trigger_decisions: [caution, typo]}", "llm_judge: {trigger_decisions: [null]}", "llm_judge: {max_calls_per_minute: -1}", "llm_judge: null",
+	} {
+		t.Run(body, func(t *testing.T) {
+			if _, err := LoadConfig(writeConfigFixture(t, body)); err == nil {
+				t.Fatal("accepted invalid judge security settings")
+			}
+		})
+	}
+}
+
+func TestJudgeConfigPreservesLegacyDefaults(t *testing.T) {
+	body := `profile: balanced
+llm_judge: {mode: '', provider: '', timeout: '', upgrade_threshold: 0, downgrade_threshold: 0, max_calls_per_minute: 0, trigger_decisions: []}
+`
+	cfg, err := LoadConfig(writeConfigFixture(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LLMJudge.Mode != "" || cfg.LLMJudge.Provider != "" || cfg.LLMJudge.Timeout != "" || cfg.LLMJudge.MaxCallsPerMinute != 0 {
+		t.Fatalf("unexpected legacy config: %+v", cfg.LLMJudge)
+	}
+}

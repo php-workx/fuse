@@ -101,7 +101,7 @@ rules:
 		},
 	}
 
-	forward, response, err := interceptToolCall(msg)
+	forward, response, err := interceptToolCall(msg, false)
 	if err != nil {
 		t.Fatalf("interceptToolCall: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestInterceptToolCall_CachedDenialMessageIsBounded(t *testing.T) {
 		"jsonrpc": "2.0", "id": float64(1), "method": "tools/call",
 		"params": map[string]interface{}{"name": name, "arguments": args},
 	}
-	forward, response, err := interceptToolCall(msg)
+	forward, response, err := interceptToolCall(msg, false)
 	if err != nil || forward {
 		t.Fatalf("cached denial must not be forwarded: %t, %v", forward, err)
 	}
