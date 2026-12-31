@@ -26,3 +26,6 @@ and caution fallback behavior.
 - Missing `profile` in an existing config maps to `relaxed`.
 - Existing configs with `llm_judge.mode: active` resolve to `balanced`.
 - `caution_fallback: log` keeps CAUTION as a non-blocking warning.
+- `caution_fallback: approve` requires approval for CAUTION when there is no
+  successful active judge review (judge off, shadow-only, unavailable, skipped,
+  timed out, or failed). A successful active review retains the reviewed decision.

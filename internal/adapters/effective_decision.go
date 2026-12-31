@@ -33,9 +33,6 @@ func EffectiveDecision(result *core.ClassifyResult, verdict *judge.Verdict, cfg 
 	if cfg == nil || !strings.EqualFold(strings.TrimSpace(cfg.CautionFallback), "approve") {
 		return decision
 	}
-	if verdict != nil && verdict.Error != "" {
-		return decision
-	}
 	if judgeReviewedActively(cfg, verdict) {
 		return decision
 	}
@@ -46,7 +43,8 @@ func judgeReviewedActively(cfg *config.Config, verdict *judge.Verdict) bool {
 	if cfg == nil || verdict == nil {
 		return false
 	}
-	if !strings.EqualFold(strings.TrimSpace(cfg.LLMJudge.Mode), "active") {
+	// Match Judge.Evaluate: only the exact active mode can apply a verdict.
+	if cfg.LLMJudge.Mode != "active" {
 		return false
 	}
 	return verdict.Error == ""
