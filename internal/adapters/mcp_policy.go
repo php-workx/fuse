@@ -6,7 +6,7 @@ import (
 	"github.com/php-workx/fuse/internal/core"
 )
 
-func classifyMCPToolCall(toolName string, args map[string]interface{}, evaluator core.PolicyEvaluator) *core.ClassifyResult {
+func classifyMCPToolCall(toolName string, args map[string]interface{}, evaluator core.PolicyEvaluator, policies ...*core.URLPolicy) *core.ClassifyResult {
 	mcpCommand := formatMCPCommand(toolName, args)
 	if evaluator != nil {
 		if d, reason := evaluator.EvaluateUserRules(mcpCommand); d != "" {
@@ -14,7 +14,11 @@ func classifyMCPToolCall(toolName string, args map[string]interface{}, evaluator
 		}
 	}
 
-	decision := core.ClassifyMCPTool(toolName, args)
+	var urls *core.URLPolicy
+	if len(policies) > 0 {
+		urls = policies[0]
+	}
+	decision := core.ClassifyMCPToolWithURLPolicy(toolName, args, urls)
 	return mcpToolResult(toolName, args, decision, fmt.Sprintf("MCP tool %s classified as %s", toolName, decision))
 }
 

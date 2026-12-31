@@ -58,6 +58,7 @@ type ShellRequest struct {
 	Cwd        string
 	Source     string
 	SessionID  string
+	URLPolicy  *URLPolicy
 }
 
 // ClassifiedCommand holds the result of classification normalization.

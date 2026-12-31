@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -77,13 +78,39 @@ func DryRunMarkerPath() string {
 
 // Mode returns the current operational mode of fuse.
 func Mode() FuseMode {
-	if _, err := os.Stat(EnabledMarkerPath()); err == nil {
-		return ModeEnabled
+	mode, _ := LoadMode()
+	return mode
+}
+
+// LoadMode treats only absent markers as disabled, not corrupt or inaccessible state.
+func LoadMode() (FuseMode, error) {
+	if _, err := os.Lstat(StateDir()); err != nil {
+		if os.IsNotExist(err) {
+			return ModeDisabled, nil
+		}
+		return ModeEnabled, err
 	}
-	if _, err := os.Stat(DryRunMarkerPath()); err == nil {
-		return ModeDryRun
+	info, err := os.Stat(StateDir())
+	if err != nil || !info.IsDir() {
+		return ModeEnabled, fmt.Errorf("invalid state directory")
 	}
-	return ModeDisabled
+	for _, marker := range []struct {
+		path string
+		mode FuseMode
+	}{{EnabledMarkerPath(), ModeEnabled}, {DryRunMarkerPath(), ModeDryRun}} {
+		if _, err := os.Lstat(marker.path); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return ModeEnabled, err
+		}
+		info, err := os.Stat(marker.path)
+		if err != nil || !info.Mode().IsRegular() {
+			return ModeEnabled, fmt.Errorf("invalid mode marker")
+		}
+		return marker.mode, nil
+	}
+	return ModeDisabled, nil
 }
 
 // IsDisabled returns true when fuse is fully disabled (neither enabled nor dry-run).

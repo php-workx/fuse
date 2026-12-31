@@ -18,7 +18,7 @@ import (
 	"github.com/php-workx/fuse/internal/db"
 	"github.com/php-workx/fuse/internal/events"
 	"github.com/php-workx/fuse/internal/judge"
-	"github.com/php-workx/fuse/internal/policy"
+	"github.com/php-workx/fuse/internal/runtimepolicy"
 )
 
 // hookTimeout is fuse's internal safety timeout.
@@ -110,29 +110,32 @@ func RunHook(stdin io.Reader, stderr io.Writer) int {
 
 // runHookInternal contains the core hook logic without timeout management.
 func runHookInternal(ctx context.Context, stdin io.Reader, stderr io.Writer) int {
-	mode := config.Mode()
+	mode, modeErr := runtimepolicy.LoadMode()
+	if modeErr != nil {
+		recordIntegrityFailure("hook", hookAgent(), "", modeErr)
+		fmt.Fprintf(stderr, "fuse:POLICY_BLOCK STOP. %s.\n", boundForAgent(modeErr.Error()))
+		return 2
+	}
 	if mode == config.ModeDisabled {
 		return 0 // fully disabled: zero processing
 	}
 	dryRun := mode == config.ModeDryRun
 
-	// Load config for log level.
-	cfg := loadRuntimeConfig()
-	if cfg != nil && cfg.LogLevel != "" {
-		events.SetLogLevel(cfg.LogLevel)
-	}
-
 	// Read and parse JSON from stdin.
-	data, err := io.ReadAll(stdin)
+	data, err := io.ReadAll(io.LimitReader(stdin, maxMCPFrameBytes+1))
 	if err != nil {
 		slog.Error("failed to read stdin", "error", err)
 		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Failed to read input. Do not retry this exact command. Ask the user for guidance.")
 		return 2 // fail-closed
 	}
 
+	if len(data) > maxMCPFrameBytes {
+		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Hook input exceeds size limit.")
+		return 2
+	}
 	var req HookRequest
-	if err := json.Unmarshal(data, &req); err != nil {
-		slog.Error("invalid JSON input", "error", err)
+	if parseErr := json.Unmarshal(data, &req); parseErr != nil {
+		slog.Error("invalid JSON input", "error", parseErr)
 		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Invalid JSON input. Do not retry this exact command. Ask the user for guidance.")
 		return 2 // fail-closed
 	}
@@ -143,40 +146,45 @@ func runHookInternal(ctx context.Context, stdin io.Reader, stderr io.Writer) int
 		return 2
 	}
 
-	// Route based on tool_name and classify.
+	if req.ToolName != "Bash" && !strings.HasPrefix(req.ToolName, "mcp__") && !isNativeClaudeFileTool(req.ToolName) {
+		return 0
+	}
+	snapshot, err := runtimepolicy.Load(true)
+	if err != nil {
+		recordIntegrityFailure("hook", hookAgent(), req.SessionID, err)
+		fmt.Fprintf(stderr, "fuse:POLICY_BLOCK STOP. %s.\n", boundForAgent(err.Error()))
+		return 2
+	}
+	cfg := snapshot.Config
+	if cfg.LogLevel != "" {
+		events.SetLogLevel(cfg.LogLevel)
+	}
 	var exitCode int
 	switch {
 	case strings.HasPrefix(req.ToolName, "mcp__"):
-		exitCode = handleMCPTool(ctx, req, stderr, cfg, dryRun)
+		exitCode = handleMCPTool(ctx, req, stderr, snapshot, dryRun)
 	case req.ToolName == "Bash":
-		exitCode = handleBashTool(ctx, req, stderr, cfg, dryRun)
-	case isNativeClaudeFileTool(req.ToolName):
-		exitCode = handleNativeFileTool(req, stderr, cfg, dryRun)
+		exitCode = handleBashTool(ctx, req, stderr, snapshot, dryRun)
 	default:
-		// Non-Bash, non-MCP, non-native-file tool: allow.
-		return 0
+		exitCode = handleNativeFileTool(req, stderr, cfg, dryRun)
 	}
 
 	return exitCode
 }
 
 // handleMCPTool handles MCP tool classification.
-func handleMCPTool(ctx context.Context, req HookRequest, stderr io.Writer, cfg *config.Config, dryRun bool) int {
+func handleMCPTool(ctx context.Context, req HookRequest, stderr io.Writer, snapshot runtimepolicy.Snapshot, dryRun bool) int {
+	cfg := snapshot.Config
 	// Parse tool_input as a generic map for MCP argument scanning.
 	var args map[string]interface{}
-	if len(req.ToolInput) > 0 {
-		if err := json.Unmarshal(req.ToolInput, &args); err != nil {
-			// If we can't parse args, classify with nil args (name-only).
-			slog.Warn("failed to parse MCP tool_input", "error", err)
-			args = nil
-		}
+	if err := json.Unmarshal(req.ToolInput, &args); err != nil || args == nil {
+		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Invalid MCP tool_input object.")
+		return 2
 	}
-
 	mcpCommand := formatMCPCommand(req.ToolName, args)
-	evaluator := loadPolicyEvaluator()
 
 	// LLM judge: get a second opinion on MCP tool classification.
-	mcpResult := classifyMCPToolCall(req.ToolName, args, evaluator)
+	mcpResult := classifyMCPToolCall(req.ToolName, args, snapshot.Evaluator, snapshot.URLs)
 	mcpPromptCtx := judge.PromptContext{
 		Command:         mcpCommand,
 		Cwd:             req.Cwd,
@@ -231,7 +239,8 @@ func extractMCPAction(toolName string) string {
 }
 
 // handleBashTool handles Bash tool classification.
-func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, cfg *config.Config, dryRun bool) int {
+func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, snapshot runtimepolicy.Snapshot, dryRun bool) int {
+	cfg := snapshot.Config
 	// Parse tool_input to extract command.
 	if len(req.ToolInput) == 0 {
 		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Missing tool_input. Do not retry this exact command. Ask the user for guidance.")
@@ -250,18 +259,16 @@ func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, cfg 
 		return 2
 	}
 
-	// Load policy for classification.
-	evaluator := loadPolicyEvaluator()
-
 	// Classify the command.
 	shellReq := core.ShellRequest{
 		RawCommand: input.Command,
 		Cwd:        req.Cwd,
 		Source:     "hook",
 		SessionID:  req.SessionID,
+		URLPolicy:  snapshot.URLs,
 	}
 
-	result, err := core.Classify(shellReq, evaluator)
+	result, err := core.Classify(shellReq, snapshot.Evaluator)
 	if err != nil {
 		slog.Error("classification error", "error", err)
 		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Classification error. Do not retry this exact command. Ask the user for guidance.")
@@ -439,7 +446,8 @@ func logHookEventFields(sessionID, command, cwd, decision, ruleID, reason string
 		Agent:     hookAgent(),
 		Cwd:       cwd,
 	})
-	cleanupExecutionState(database, loadRuntimeConfig())
+	cfg, _ := config.LoadConfig(config.ConfigPath())
+	cleanupExecutionState(database, cfg)
 }
 
 // buildJudgeContext builds a judge PromptContext for shell commands, including
@@ -540,7 +548,8 @@ func logHookEventWithVerdict(
 	}
 	applyVerdict(event, verdict)
 	_ = database.LogEvent(event)
-	cleanupExecutionState(database, loadRuntimeConfig())
+	cfg, _ := config.LoadConfig(config.ConfigPath())
+	cleanupExecutionState(database, cfg)
 }
 
 // extractCommandFromResult returns the raw command from the first sub-result,
@@ -551,26 +560,6 @@ func extractCommandFromResult(result *core.ClassifyResult) string {
 	}
 	return "(unknown command)"
 }
-
-// loadPolicyEvaluator loads user policy and returns a PolicyEvaluator.
-// Uses LKG fallback when policy.yaml has errors (loud warning via slog.Warn).
-// Returns a default evaluator if no policy file and no LKG exists.
-func loadPolicyEvaluator() core.PolicyEvaluator {
-	policyPath := config.PolicyPath()
-	policyCfg, err := policy.LoadPolicyWithLKG(policyPath, 0)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			slog.Warn("policy load failed, using default (no user rules)", "path", policyPath, "error", err)
-		}
-		return policy.NewEvaluator(nil)
-	}
-	return policy.NewEvaluator(policyCfg)
-}
-
-// Policy lifecycle events (POLICY_LOADED/POLICY_LOAD_FAILED) are logged by
-// long-running adapters (codex-shell, proxy) via their own mechanisms.
-// Hook mode is short-lived (one process per invocation), so logging policy
-// state on every call just produces noise in the event log.
 
 // openDBAndSecret opens the SQLite database and reads the HMAC secret.
 func openDBAndSecret() (*db.DB, []byte, error) {

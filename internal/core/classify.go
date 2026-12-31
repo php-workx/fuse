@@ -224,7 +224,7 @@ func Classify(req ShellRequest, evaluator PolicyEvaluator) (*ClassifyResult, err
 	effectiveCwd, suppressCwdEscalation := simpleLeadingAbsoluteCD(subCmds, req.Cwd)
 
 	// Classify all sub-commands and aggregate results.
-	fileHashes := classifyAllSubCommands(result, subCmds, evaluator, effectiveCwd)
+	fileHashes := classifyAllSubCommands(result, subCmds, evaluator, effectiveCwd, req.URLPolicy)
 
 	// Apply compound-level modifiers.
 	applyCompoundModifiers(result, subCmds, displayNorm, evaluator, suppressCwdEscalation)
@@ -286,7 +286,7 @@ func classifyCompoundSplitError(result *ClassifyResult, displayNorm string, eval
 
 // classifyAllSubCommands classifies each sub-command and aggregates results into the overall result.
 // Returns collected file hashes for decision key computation.
-func classifyAllSubCommands(result *ClassifyResult, subCmds []string, evaluator PolicyEvaluator, cwd string) []string {
+func classifyAllSubCommands(result *ClassifyResult, subCmds []string, evaluator PolicyEvaluator, cwd string, p *URLPolicy) []string {
 	overallDecision := DecisionSafe
 	overallReason := "all sub-commands safe"
 	overallRuleID := ""
@@ -298,7 +298,7 @@ func classifyAllSubCommands(result *ClassifyResult, subCmds []string, evaluator 
 		if evaluator != nil && len(subCmds) > 1 && isCompoundConstruct(subCmd) {
 			subEvaluator = restrictOnlyEvaluator{evaluator}
 		}
-		sub := classifySubCommand(subCmd, subEvaluator, cwd)
+		sub := classifySubCommand(subCmd, subEvaluator, cwd, p)
 		result.SubResults = append(result.SubResults, sub)
 		result.DryRunMatches = append(result.DryRunMatches, sub.DryRunMatches...)
 
@@ -510,7 +510,7 @@ func applyCompoundPolicyMatch(result *ClassifyResult, pr policyResult) {
 }
 
 // classifySubCommand runs the per-sub-command pipeline (steps 4-11).
-func classifySubCommand(subCmd string, evaluator PolicyEvaluator, cwd string) SubCommandResult {
+func classifySubCommand(subCmd string, evaluator PolicyEvaluator, cwd string, p *URLPolicy) SubCommandResult {
 	sub := SubCommandResult{Command: subCmd}
 	var rawPolicyMatch *policyResult
 
@@ -585,7 +585,7 @@ func classifySubCommand(subCmd string, evaluator PolicyEvaluator, cwd string) Su
 	applyInlineClassification(&sub, subCmd, evaluator, cwd)
 
 	// URL inspection: scan command and extracted inline bodies for URLs (SEC-006).
-	applyURLInspection(&sub, subCmd, sub.InlineBody)
+	applyURLInspection(&sub, subCmd, sub.InlineBody, p)
 
 	return sub
 }
@@ -945,7 +945,7 @@ func hasCriticalIncompleteAnalysisIndicator(text string, evaluator PolicyEvaluat
 }
 
 // applyURLInspection scans the command and inline body for URL-based threats.
-func applyURLInspection(sub *SubCommandResult, cmd, inlineBody string) {
+func applyURLInspection(sub *SubCommandResult, cmd, inlineBody string, p *URLPolicy) {
 	escalate := func(d Decision, r string) {
 		combined := MaxDecision(sub.Decision, d)
 		if combined != sub.Decision {
@@ -958,7 +958,7 @@ func applyURLInspection(sub *SubCommandResult, cmd, inlineBody string) {
 	if inlineBody != "" {
 		cmdForURLInspection = stripHeredocBodiesForURLInspection(cmd)
 	}
-	if d, r := InspectCommandURLs(cmdForURLInspection); d != "" {
+	if d, r := inspectCommandURLs(cmdForURLInspection, p); d != "" {
 		escalate(d, r)
 	}
 	if inlineBody != "" {
@@ -970,7 +970,7 @@ func applyURLInspection(sub *SubCommandResult, cmd, inlineBody string) {
 			if !shouldInspectInlineURLLine(line) {
 				continue
 			}
-			if d, r := InspectCommandURLs(line); d != "" {
+			if d, r := inspectCommandURLs(line, p); d != "" {
 				escalate(d, r)
 			}
 		}

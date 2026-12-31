@@ -15,7 +15,10 @@ import (
 	"github.com/php-workx/fuse/internal/approve"
 	"github.com/php-workx/fuse/internal/config"
 	"github.com/php-workx/fuse/internal/core"
+	"github.com/php-workx/fuse/internal/runtimepolicy"
 )
+
+const sourceMCPProxy = "mcp-proxy"
 
 type inFlightRequests struct {
 	mu      sync.Mutex
@@ -52,9 +55,25 @@ func (r *inFlightRequests) pop(id interface{}) (string, bool) {
 
 // RunMCPProxy forwards MCP frames in both directions until either peer disconnects.
 func RunMCPProxy(downstreamName string, stdin io.Reader, stdout, stderr io.Writer) error {
-	cfg, err := config.LoadConfig(config.ConfigPath())
-	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+	var cfg *config.Config
+	mode, modeErr := runtimepolicy.LoadMode()
+	if modeErr != nil {
+		recordIntegrityFailure(sourceMCPProxy, "", "", modeErr)
+		return modeErr
+	}
+	if mode == config.ModeDisabled {
+		var err error
+		cfg, err = config.LoadConfig(config.ConfigPath())
+		if err != nil {
+			return fmt.Errorf("load config: %w", err)
+		}
+	} else {
+		snapshot, err := runtimepolicy.Load(true)
+		if err != nil {
+			recordIntegrityFailure(sourceMCPProxy, "", "", err)
+			return err
+		}
+		cfg = snapshot.Config
 	}
 
 	proxyCfg, err := findMCPProxy(cfg, downstreamName)
@@ -262,23 +281,30 @@ func processDownstreamMessage(payload []byte, requests *inFlightRequests) (bool,
 
 // interceptProxyRequest applies policy before allowing a request to reach the downstream server.
 func interceptProxyRequest(msg jsonRPCMessage) (bool, jsonRPCMessage, error) {
-	mode := config.Mode()
+	mode, modeErr := runtimepolicy.LoadMode()
+	if modeErr != nil {
+		recordIntegrityFailure(sourceMCPProxy, "", "", modeErr)
+		return false, jsonRPCErrorResponse(msg["id"], -32000, modeErr.Error()), nil
+	}
 	if mode == config.ModeDisabled {
 		return true, nil, nil // fully disabled: zero processing
 	}
-	if mode == config.ModeDryRun {
-		// Dry-run: classify for logging but always pass through.
-		if method, _ := msg["method"].(string); method == "tools/call" {
-			_, _, _ = interceptToolCall(msg)
-		}
-		return true, nil, nil
-	}
+
 	method, _ := msg["method"].(string)
 	switch method {
 	case "tools/call":
-		return interceptToolCall(msg)
+		return interceptToolCall(msg, mode == config.ModeDryRun)
 	case "resources/read", "resources/subscribe":
-		if sensitive, target := isSensitiveResourceRequest(msg); sensitive {
+		params, _ := msg["params"].(map[string]interface{})
+		uri, _ := params["uri"].(string)
+		if strings.TrimSpace(uri) == "" {
+			return false, jsonRPCErrorResponse(msg["id"], -32602, "invalid resource URI"), nil
+		}
+		if _, err := runtimepolicy.Load(true); err != nil {
+			recordIntegrityFailure(sourceMCPProxy, "", "", err)
+			return false, jsonRPCErrorResponse(msg["id"], -32000, err.Error()), nil
+		}
+		if sensitive, target := isSensitiveResourceRequest(msg); sensitive && mode != config.ModeDryRun {
 			return false, jsonRPCErrorResponse(msg["id"], -32000, fmt.Sprintf("fuse denied sensitive resource access: %s", boundForAgent(target))), nil
 		}
 	default:
@@ -288,12 +314,29 @@ func interceptProxyRequest(msg jsonRPCMessage) (bool, jsonRPCMessage, error) {
 }
 
 // interceptToolCall classifies the request and gates approval-required tool calls.
-func interceptToolCall(msg jsonRPCMessage) (bool, jsonRPCMessage, error) {
-	params, _ := msg["params"].(map[string]interface{})
+func interceptToolCall(msg jsonRPCMessage, dryRun bool) (bool, jsonRPCMessage, error) {
+	params, ok := msg["params"].(map[string]interface{})
 	name, _ := params["name"].(string)
-	arguments, _ := params["arguments"].(map[string]interface{})
+	if !ok || strings.TrimSpace(name) == "" {
+		return false, jsonRPCErrorResponse(msg["id"], -32602, "invalid MCP tool name or params"), nil
+	}
+	var arguments map[string]interface{}
+	if raw, exists := params["arguments"]; exists {
+		arguments, ok = raw.(map[string]interface{})
+		if !ok || arguments == nil {
+			return false, jsonRPCErrorResponse(msg["id"], -32602, "invalid MCP arguments object"), nil
+		}
+	}
+	snapshot, err := runtimepolicy.Load(true)
+	if err != nil {
+		recordIntegrityFailure(sourceMCPProxy, "", "", err)
+		return false, jsonRPCErrorResponse(msg["id"], -32000, err.Error()), nil
+	}
+	result := classifyMCPToolCall(name, arguments, snapshot.Evaluator, snapshot.URLs)
+	if dryRun {
+		return true, nil, nil
+	}
 
-	result := classifyMCPToolCall(name, arguments, loadPolicyEvaluator())
 	switch result.Decision {
 	default:
 		// Safe/Caution — pass through.
@@ -344,7 +387,7 @@ func requestMCPApproval(name string, arguments map[string]interface{}, reason st
 		DecisionKey: result.DecisionKey,
 		Command:     extractCommandFromResult(result),
 		Reason:      result.Reason,
-		Source:      "mcp-proxy",
+		Source:      sourceMCPProxy,
 	})
 	if err != nil {
 		return false, err

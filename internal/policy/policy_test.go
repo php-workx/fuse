@@ -807,7 +807,7 @@ func TestLoadLKG_TooOld(t *testing.T) {
 version: "1"
 rules: []
 `
-	if err := os.WriteFile(lkgPath, []byte(yaml), 0o644); err != nil {
+	if err := writeLKGBytes([]byte(yaml), filepath.Join(tmpDir, "policy.yaml"), lkgPath); err != nil {
 		t.Fatal(err)
 	}
 
@@ -834,15 +834,13 @@ func TestLoadLKG_StripsHeaderComments(t *testing.T) {
 	tmpDir := t.TempDir()
 	lkgPath := filepath.Join(tmpDir, "policy.yaml.lkg")
 
-	content := `# LKG saved: 2026-03-28T00:00:00Z
-# Original: /tmp/policy.yaml (sha256: abc123)
-version: "1"
+	content := `version: "1"
 rules:
   - pattern: "\\btest\\b"
     action: "caution"
     reason: "from lkg"
 `
-	if err := os.WriteFile(lkgPath, []byte(content), 0o644); err != nil {
+	if err := writeLKGBytes([]byte(content), filepath.Join(tmpDir, "policy.yaml"), lkgPath); err != nil {
 		t.Fatal(err)
 	}
 
@@ -861,7 +859,7 @@ rules:
 func TestLoadLKG_InvalidYAML(t *testing.T) {
 	tmpDir := t.TempDir()
 	lkgPath := filepath.Join(tmpDir, "policy.yaml.lkg")
-	if err := os.WriteFile(lkgPath, []byte("{{not yaml"), 0o644); err != nil {
+	if err := writeLKGBytes([]byte("{{not yaml"), filepath.Join(tmpDir, "policy.yaml"), lkgPath); err != nil {
 		t.Fatal(err)
 	}
 
@@ -881,7 +879,7 @@ rules:
     action: "bogus"
     reason: "bad action"
 `
-	if err := os.WriteFile(lkgPath, []byte(content), 0o644); err != nil {
+	if err := writeLKGBytes([]byte(content), filepath.Join(tmpDir, "policy.yaml"), lkgPath); err != nil {
 		t.Fatal(err)
 	}
 
@@ -901,7 +899,7 @@ rules:
     action: "block"
     reason: "bad regex"
 `
-	if err := os.WriteFile(lkgPath, []byte(content), 0o644); err != nil {
+	if err := writeLKGBytes([]byte(content), filepath.Join(tmpDir, "policy.yaml"), lkgPath); err != nil {
 		t.Fatal(err)
 	}
 

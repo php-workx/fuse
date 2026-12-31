@@ -1,8 +1,10 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
-	"os"
+	"io"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -121,15 +123,15 @@ func normalizeProfile(profile string) string {
 // LoadConfig reads and parses config.yaml from the given path.
 // Returns DefaultConfig if the file does not exist.
 func LoadConfig(path string) (*Config, error) {
-	data, err := os.ReadFile(path)
+	data, _, missing, err := ReadBoundedFile(path, MaxYAMLBytes)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if missing {
 			return DefaultConfig(), nil
 		}
 		return nil, err
 	}
 	var overlay Config
-	err = yaml.Unmarshal(data, &overlay)
+	err = decodeConfig(data, &overlay)
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +142,12 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 
+	if raw == nil {
+		var doc yaml.Node
+		if parseErr := yaml.Unmarshal(data, &doc); parseErr != nil || len(doc.Content) > 0 {
+			return nil, fmt.Errorf("configuration must be a YAML mapping (use {} to reset defaults)")
+		}
+	}
 	profile, err := resolveProfile(raw, &overlay)
 	if err != nil {
 		return nil, err
@@ -149,11 +157,17 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, validationErr
 	}
 	cfg := ProfileDefaults(profile)
-	err = yaml.Unmarshal(data, cfg)
+	err = decodeConfig(data, cfg)
 	if err != nil {
 		return nil, err
 	}
 	cfg.Profile = profile
+	if lkgErr := validatePolicyLKG(raw); lkgErr != nil {
+		return nil, lkgErr
+	}
+	if judgeErr := validateJudgeConfig(raw); judgeErr != nil {
+		return nil, judgeErr
+	}
 	return cfg, nil
 }
 
@@ -208,4 +222,41 @@ func validateCautionFallback(raw map[string]interface{}) error {
 	default:
 		return fmt.Errorf("invalid caution_fallback %q: must be %q or %q", fallback, "log", "approve")
 	}
+}
+
+// Unknown fields and additional YAML documents are rejected rather than ignored.
+func decodeConfig(data []byte, cfg *Config) error {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("configuration must contain one YAML document")
+	}
+	return nil
+}
+
+func validatePolicyLKG(raw map[string]interface{}) error {
+	value, exists := raw["policy_lkg"]
+	if !exists {
+		return nil
+	}
+	options, ok := value.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("policy_lkg must be a mapping")
+	}
+	if value, exists := options["enabled"]; exists {
+		if _, ok := value.(bool); !ok {
+			return fmt.Errorf("policy_lkg.enabled must be a boolean")
+		}
+	}
+	if value, exists := options["max_age_days"]; exists {
+		days, ok := value.(int)
+		if !ok || days < 1 || days > 365 {
+			return fmt.Errorf("policy_lkg.max_age_days must be an integer from 1 to 365")
+		}
+	}
+	return nil
 }

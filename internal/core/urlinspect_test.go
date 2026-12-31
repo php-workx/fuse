@@ -493,3 +493,17 @@ func TestInspectURLs_NonNetworkWithVariable(t *testing.T) {
 		t.Errorf("got CAUTION, want empty for non-network command with variable")
 	}
 }
+
+func TestRequestURLPolicyInspectsOwnSettings(t *testing.T) {
+	trusted := NewURLPolicy([]string{"example.org"}, nil)
+	blocked := NewURLPolicy(nil, []string{"https"})
+	if d, _ := inspectCommandURLs("curl https://example.org", trusted); d != "" {
+		t.Errorf("trusted URL decision: %s", d)
+	}
+	if d, _ := inspectCommandURLs("curl https://example.org", blocked); d != DecisionBlocked {
+		t.Errorf("blocked-scheme URL decision: %s", d)
+	}
+	if d, _ := inspectURLsInArgs(map[string]interface{}{"url": "https://example.org"}, blocked); d != DecisionBlocked {
+		t.Errorf("MCP URL decision: %s", d)
+	}
+}

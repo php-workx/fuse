@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"runtime"
 	"strings"
@@ -15,7 +14,7 @@ import (
 	"github.com/php-workx/fuse/internal/core"
 	"github.com/php-workx/fuse/internal/db"
 	"github.com/php-workx/fuse/internal/judge"
-	"github.com/php-workx/fuse/internal/policy"
+	"github.com/php-workx/fuse/internal/runtimepolicy"
 )
 
 var errApprovalDenied = errors.New("fuse denied command")
@@ -183,27 +182,28 @@ func (rc *runContext) handleApprovalCommand() (int, error) {
 // ExecuteCommand classifies and optionally runs a shell command.
 // In run mode, it: classify -> prompt if needed -> execute with safety controls.
 func ExecuteCommand(command, cwd string, timeout time.Duration) (exitCode int, err error) {
-	// Load configuration.
-	cfg := loadRuntimeConfig()
-
-	mode := config.Mode()
+	mode, modeErr := runtimepolicy.LoadMode()
+	if modeErr != nil {
+		recordIntegrityFailure("run", "manual", "", modeErr)
+		return 1, modeErr
+	}
 	if mode == config.ModeDisabled {
 		return executeShellCommand(command, cwd, timeout)
 	}
 
-	// Load policy.
-	policyCfg, err := policy.LoadPolicyWithLKG(config.PolicyPath(), 0)
-	if err != nil && !os.IsNotExist(err) {
-		slog.Warn("policy load failed for runner command", "path", config.PolicyPath(), "error", err)
-		return 1, fmt.Errorf("load policy: %w", err)
+	snapshot, err := runtimepolicy.Load(true)
+	if err != nil {
+		recordIntegrityFailure("run", "manual", "", err)
+		return 1, err
 	}
-	evaluator := policy.NewEvaluator(policyCfg)
+	cfg, evaluator := snapshot.Config, snapshot.Evaluator
 
 	// Classify the command.
 	req := core.ShellRequest{
 		RawCommand: command,
 		Cwd:        cwd,
 		Source:     "run",
+		URLPolicy:  snapshot.URLs,
 	}
 	result, err := core.Classify(req, evaluator)
 	if err != nil {
@@ -323,18 +323,6 @@ func newEvent(
 		Agent:              agent,
 		Cwd:                cwd,
 	}
-}
-
-func loadRuntimeConfig() *config.Config {
-	cfg, err := config.LoadConfig(config.ConfigPath())
-	if err != nil {
-		cfg = config.DefaultConfig()
-		core.SetTrustedDomains(cfg.URLTrustPolicy.TrustedDomains)
-		return cfg
-	}
-	// Apply URL trust policy from config to the URL inspection module.
-	core.SetTrustedDomains(cfg.URLTrustPolicy.TrustedDomains)
-	return cfg
 }
 
 func cleanupExecutionState(database *db.DB, cfg *config.Config) {

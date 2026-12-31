@@ -91,6 +91,31 @@ var (
 	trustedDomainsMu sync.RWMutex
 )
 
+// URLPolicy is immutable, request-scoped URL trust configuration.
+type URLPolicy struct{ trusted, blocked map[string]bool }
+
+func NewURLPolicy(trusted, blocked []string) *URLPolicy {
+	p := &URLPolicy{trusted: make(map[string]bool, len(trusted)), blocked: make(map[string]bool, len(blocked))}
+	for _, domain := range trusted {
+		p.trusted[strings.ToLower(strings.TrimRight(domain, "."))] = true
+	}
+	for _, scheme := range blocked {
+		p.blocked[strings.ToLower(scheme)] = true
+	}
+	return p
+}
+
+func (p *URLPolicy) trusts(host string) bool {
+	if p == nil {
+		return isTrustedDomain(host)
+	}
+	return p.trusted[host]
+}
+
+func (p *URLPolicy) blocks(scheme string) bool {
+	return BlockedSchemes[scheme] || (p != nil && p.blocked[scheme])
+}
+
 // reURLPatternExpanded keeps backticks in the matched URL so shell expansion
 // markers survive extraction and the URL is classified conservatively.
 var reURLPatternExpanded = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'"]+`)
@@ -162,6 +187,10 @@ var reFileUploadFlag = regexp.MustCompile(`(^|\s)(-d\s*@|--data[= ]\s*@|--upload
 // Runs on any command text, not gated by basename (SEC-006).
 // Returns the most restrictive (decision, reason) from all URLs found.
 func InspectCommandURLs(cmd string) (Decision, string) {
+	return inspectCommandURLs(cmd, nil)
+}
+
+func inspectCommandURLs(cmd string, p *URLPolicy) (Decision, string) {
 	bestDecision := Decision("")
 	bestReason := ""
 
@@ -187,7 +216,7 @@ func InspectCommandURLs(cmd string) (Decision, string) {
 	for _, span := range urlSpans {
 		rawURL := extendExpandedURLSpan(cmd, span[0], span[1])
 		urls = append(urls, rawURL)
-		if d, reason := inspectSingleURL(rawURL, cmd, false); d != "" {
+		if d, reason := inspectSingleURL(rawURL, cmd, false, p); d != "" {
 			escalate(d, reason)
 		}
 	}
@@ -250,7 +279,7 @@ func hasHTTPieDestructiveMethod(cmd string) bool {
 // inspectSingleURL classifies a single URL through the inspection pipeline.
 // When networkContext is true, SEC-004 (non-allowlisted hostname) applies
 // regardless of the command basename (used for MCP arg scanning).
-func inspectSingleURL(rawURL, cmd string, networkContext bool) (Decision, string) {
+func inspectSingleURL(rawURL, cmd string, networkContext bool, p *URLPolicy) (Decision, string) {
 	// Check for shell expansion tokens BEFORE url.Parse (SEC-001).
 	// url.Parse fails on $() and backtick syntax, so this must come first.
 	if isShellExpansion(rawURL) {
@@ -272,7 +301,7 @@ func inspectSingleURL(rawURL, cmd string, networkContext bool) (Decision, string
 
 	// Check scheme against BlockedSchemes (SEC-011).
 	scheme := strings.ToLower(parsed.Scheme)
-	if BlockedSchemes[scheme] {
+	if p.blocks(scheme) {
 		return DecisionBlocked, "blocked URL scheme: " + scheme
 	}
 
@@ -302,7 +331,7 @@ func inspectSingleURL(rawURL, cmd string, networkContext bool) (Decision, string
 	// Exempt user-configured trusted domains.
 	basename := extractCmdBasename(cmd)
 	if (networkContext || networkCommandBasenames[basename]) && host != "" && net.ParseIP(host) == nil {
-		if !isTrustedDomain(host) {
+		if !p.trusts(host) {
 			return DecisionCaution, "non-allowlisted hostname in network command: " + host
 		}
 	}
@@ -462,6 +491,10 @@ func matchIPRanges(ip net.IP, label string) (Decision, string) {
 // InspectURLsInArgs scans MCP tool argument strings for suspicious URLs.
 // Walks nested JSON to find string values containing URLs.
 func InspectURLsInArgs(args map[string]interface{}) (Decision, string) {
+	return inspectURLsInArgs(args, nil)
+}
+
+func inspectURLsInArgs(args map[string]interface{}, p *URLPolicy) (Decision, string) {
 	if args == nil {
 		return "", ""
 	}
@@ -472,7 +505,7 @@ func InspectURLsInArgs(args map[string]interface{}) (Decision, string) {
 	for _, v := range values {
 		urls := reURLPatternExpanded.FindAllString(v, -1)
 		for _, rawURL := range urls {
-			d, reason := inspectSingleURL(rawURL, v, true) // MCP args are always network context
+			d, reason := inspectSingleURL(rawURL, v, true, p) // MCP args are always network context
 			if d != "" && (bestDecision == "" || DecisionSeverity(d) > DecisionSeverity(bestDecision)) {
 				bestDecision = d
 				bestReason = reason

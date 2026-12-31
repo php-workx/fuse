@@ -13,6 +13,7 @@ import (
 	"github.com/php-workx/fuse/internal/core"
 	"github.com/php-workx/fuse/internal/db"
 	"github.com/php-workx/fuse/internal/judge"
+	"github.com/php-workx/fuse/internal/runtimepolicy"
 )
 
 func TestRunHook_SafeCommand(t *testing.T) {
@@ -487,7 +488,11 @@ func TestRunHook_ApprovalLogsProfileAndStructuralDecision(t *testing.T) {
 		Source:     "hook",
 		SessionID:  "approval-log",
 	}
-	result, err := core.Classify(req, loadPolicyEvaluator())
+	snapshot, err := runtimepolicy.Load(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := core.Classify(req, snapshot.Evaluator)
 	if err != nil {
 		t.Fatalf("Classify: %v", err)
 	}

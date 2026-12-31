@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
-	"os"
 	"sync"
 	"time"
 
@@ -18,8 +16,10 @@ import (
 	"github.com/php-workx/fuse/internal/core"
 	"github.com/php-workx/fuse/internal/db"
 	"github.com/php-workx/fuse/internal/judge"
-	"github.com/php-workx/fuse/internal/policy"
+	"github.com/php-workx/fuse/internal/runtimepolicy"
 )
+
+const sourceCodexShell = "codex-shell"
 
 // codexDrainTimeout is the time to wait for in-flight requests before cancelling.
 // codexDrainPostCancel is the extra drain after cancel for response writes.
@@ -61,6 +61,10 @@ func RunCodexShellServer(stdin io.Reader, stdout io.Writer) error {
 	for {
 		payload, err := readCodexShellPayload(reader, transport)
 		if err != nil {
+			var oversized *mcpFrameTooLargeError
+			if errors.As(err, &oversized) {
+				_ = writer.writeResponse(jsonRPCErrorResponse(nil, -32600, oversized.Error()))
+			}
 			break // EOF or read error — shut down
 		}
 
@@ -153,8 +157,19 @@ func writeCodexShellPayload(writer *bufio.Writer, payload []byte, transport code
 }
 
 func readJSONRPCLine(reader *bufio.Reader) ([]byte, error) {
+	var line []byte
 	for {
-		line, err := reader.ReadBytes('\n')
+		chunk, err := reader.ReadSlice('\n')
+		if len(line)+len(chunk) > maxMCPFrameBytes+1 {
+			return nil, &mcpFrameTooLargeError{contentLength: len(line) + len(chunk)}
+		}
+		line = append(line, chunk...)
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if len(line) > maxMCPFrameBytes && line[len(line)-1] != '\n' {
+			return nil, &mcpFrameTooLargeError{contentLength: len(line)}
+		}
 		line = bytes.TrimSpace(line)
 		if len(line) > 0 {
 			return line, nil
@@ -232,6 +247,11 @@ func handleCodexShellToolCall(ctx context.Context, msg jsonRPCMessage, sessionID
 	arguments, _ := params["arguments"].(map[string]interface{})
 	command, _ := arguments["command"].(string)
 	cwd, _ := arguments["cwd"].(string)
+	if raw, exists := arguments["cwd"]; exists {
+		if _, ok := raw.(string); !ok {
+			return jsonRPCErrorResponse(msg["id"], -32602, "invalid cwd"), true, nil
+		}
+	}
 	if command == "" {
 		return jsonRPCErrorResponse(msg["id"], -32602, "missing command"), true, nil
 	}
@@ -259,8 +279,11 @@ func handleCodexShellToolCall(ctx context.Context, msg jsonRPCMessage, sessionID
 }
 
 func executeCodexShellCommand(ctx context.Context, command, cwd, sessionID string, timeout time.Duration) (string, string, int, error) {
-	cfg := loadRuntimeConfig()
-	mode := config.Mode()
+	mode, modeErr := runtimepolicy.LoadMode()
+	if modeErr != nil {
+		recordIntegrityFailure(sourceCodexShell, "codex", sessionID, modeErr)
+		return "", "", 1, modeErr
+	}
 	if mode == config.ModeDisabled {
 		execResult, err := executeCapturedShellCommand(ctx, command, cwd, timeout)
 		return execResult.Stdout, execResult.Stderr, execResult.ExitCode, err
@@ -271,17 +294,19 @@ func executeCodexShellCommand(ctx context.Context, command, cwd, sessionID strin
 		return "", "", 0, ctx.Err()
 	}
 
-	policyCfg, err := policy.LoadPolicyWithLKG(config.PolicyPath(), 0)
-	if err != nil && !os.IsNotExist(err) {
-		slog.Warn("policy load failed for codex shell request", "path", config.PolicyPath(), "error", err)
-		return "", "", 0, fmt.Errorf("load policy: %w", err)
+	snapshot, err := runtimepolicy.Load(true)
+	if err != nil {
+		recordIntegrityFailure(sourceCodexShell, "codex", sessionID, err)
+		return "", "", 1, err
 	}
-	evaluator := policy.NewEvaluator(policyCfg)
+	cfg, evaluator := snapshot.Config, snapshot.Evaluator
+
 	req := core.ShellRequest{
 		RawCommand: command,
 		Cwd:        cwd,
 		Source:     "codex",
 		SessionID:  sessionID,
+		URLPolicy:  snapshot.URLs,
 	}
 
 	result, err := core.Classify(req, evaluator)
@@ -314,7 +339,7 @@ func executeCodexShellCommand(ctx context.Context, command, cwd, sessionID strin
 			structuralDecision,
 			effectiveDecision,
 			resolvedProfile(cfg),
-			"codex-shell",
+			sourceCodexShell,
 			"codex",
 			sessionID,
 			command,
@@ -435,7 +460,7 @@ func handleCodexApproval(
 		Command:        command,
 		Reason:         result.Reason,
 		SessionID:      sessionID,
-		Source:         "codex-shell",
+		Source:         sourceCodexShell,
 		NonInteractive: false,
 	})
 }
