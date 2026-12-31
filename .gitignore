@@ -29,3 +29,6 @@ firebase-debug.log
 # SonarQube
 .sonarqube/
 .scannerwork/
+
+# GoReleaser snapshot and release output
+dist/

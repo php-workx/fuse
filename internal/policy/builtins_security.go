@@ -8,6 +8,9 @@ import (
 )
 
 var (
+	reRmCombinedForce    = regexp.MustCompile(`\brm\s+-[a-zA-Z]*([rR][a-zA-Z]*f|f[a-zA-Z]*[rR])`)
+	reRmSplitForce       = regexp.MustCompile(`\brm\s+.*(-[rR]\b.*-f\b|-f\b.*-[rR]\b)`)
+	reRmLongForce        = regexp.MustCompile(`\brm\s+.*--recursive\b.*--force\b`)
 	reNetcatScanMode     = regexp.MustCompile(`(^|\s)-[a-zA-Z]*z[a-zA-Z]*(\s|$)`)
 	reNetcatExecMode     = regexp.MustCompile(`\b(nc|ncat|netcat)\s+.*-e\s+`)
 	reContainerRun       = `(?i)\b(?:docker|podman)\s+run\b.*`
@@ -63,20 +66,21 @@ func init() {
 		// §6.3.13 Local filesystem
 		// ---------------------------------------------------------------
 		{
-			ID:      "builtin:fs:rm-rf",
-			Pattern: regexp.MustCompile(`\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|f[a-zA-Z]*r)\b`),
-			Action:  core.DecisionCaution,
-			Reason:  "Recursive force-remove (non-root paths)",
+			ID:        "builtin:fs:rm-rf",
+			Pattern:   regexp.MustCompile(`\brm\s+`),
+			Action:    core.DecisionCaution,
+			Reason:    "Recursive force-remove (non-root paths)",
+			Predicate: rmRecursiveForceBuiltin,
 		},
 		{
 			ID:      "builtin:fs:rm-split-rf",
-			Pattern: regexp.MustCompile(`\brm\s+.*-r\b.*-f\b`),
+			Pattern: reRmSplitForce,
 			Action:  core.DecisionCaution,
 			Reason:  "rm with split -r -f flags",
 		},
 		{
 			ID:      "builtin:fs:rm-long-rf",
-			Pattern: regexp.MustCompile(`\brm\s+.*--recursive\b.*--force\b`),
+			Pattern: reRmLongForce,
 			Action:  core.DecisionCaution,
 			Reason:  "rm with long-form flags",
 		},

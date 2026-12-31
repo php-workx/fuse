@@ -59,16 +59,6 @@ type ApprovalRequest struct {
 	NonInteractive bool   // true = skip TTY prompt entirely
 }
 
-// RequestApproval checks for an existing valid approval, or resolves via
-// parallel TTY prompt + database polling. The TUI (fuse monitor) can create
-// approval records that the DB poll picks up, enabling centralized approval.
-//
-// Flow:
-//  1. Check for cached approval (ConsumeApproval)
-//  2. Write a pending request so the TUI can see it
-//  3. Run TTY prompt and DB poll in parallel — first to resolve wins
-//  4. Clean up pending request on exit
-//
 // approvalResult carries the outcome of a TTY prompt or DB poll goroutine.
 type approvalResult struct {
 	decision core.Decision
@@ -77,6 +67,15 @@ type approvalResult struct {
 	err      error
 }
 
+// RequestApproval checks for an existing valid approval, or resolves via
+// parallel TTY prompt + database polling. The TUI (fuse monitor) can create
+// approval records that the DB poll picks up, enabling centralized approval.
+//
+// Flow:
+//  1. Check for cached approval (ConsumeApproval)
+//  2. Write a pending request so the TUI can see it
+//  3. Run TTY prompt and DB poll in parallel — first to resolve wins
+//  4. Clean up pending request on resolution, retain it on timeout for a retry
 func (m *Manager) RequestApproval(ctx context.Context, req ApprovalRequest) (core.Decision, error) {
 	// Step 1: Check for an existing valid approval.
 	existing, err := m.ConsumeApproval(req.DecisionKey, req.SessionID)
@@ -101,8 +100,20 @@ func (m *Manager) RequestApproval(ctx context.Context, req ApprovalRequest) (cor
 	go m.runTTYPrompt(subCtx, req, ch, &workers)
 	go m.runDBPoll(subCtx, req, ch, &workers)
 
-	// Step 4: Wait for first result.
-	r := <-ch
+	// Step 4: Wait for resolution or cancellation. Deliver a DB decision if
+	// the poll already consumed it; otherwise retain the pending request.
+	var r approvalResult
+	select {
+	case r = <-ch:
+	case <-ctx.Done():
+		cancel()
+		workers.Wait()
+		if decision, ok := consumedPollResult(ch); ok {
+			deletePending()
+			return decision, nil
+		}
+		return core.DecisionBlocked, fmt.Errorf("%w: %w", errPromptTimeout, ctx.Err())
+	}
 
 	if r.err != nil {
 		return m.handlePromptError(ctx, cancel, ch, deletePending, &workers, r.err)
@@ -137,6 +148,12 @@ func (m *Manager) insertPendingRequest(req ApprovalRequest) string {
 }
 
 func sendApprovalResult(ctx context.Context, ch chan<- approvalResult, result approvalResult) {
+	// The DB poll has already consumed its approval. Each worker sends at
+	// most one result to a two-slot channel, so this cannot block.
+	if result.fromPoll {
+		ch <- result
+		return
+	}
 	select {
 	case <-ctx.Done():
 		return
@@ -181,6 +198,21 @@ func (m *Manager) runDBPoll(ctx context.Context, req ApprovalRequest, ch chan<- 
 	}
 }
 
+// consumedPollResult drains completed workers after cancellation, preserving
+// only a valid DB decision that was already consumed.
+func consumedPollResult(ch <-chan approvalResult) (core.Decision, bool) {
+	for {
+		select {
+		case result := <-ch:
+			if result.fromPoll && result.err == nil && result.decision != "" {
+				return result.decision, true
+			}
+		default:
+			return "", false
+		}
+	}
+}
+
 // handlePromptError handles the case where the TTY prompt failed (e.g.,
 // non-interactive terminal). It waits for the DB poll to resolve or times out.
 func (m *Manager) handlePromptError(
@@ -212,6 +244,10 @@ func (m *Manager) handlePromptError(
 	case <-ctx.Done():
 		cancel()
 		workers.Wait()
+		if decision, ok := consumedPollResult(ch); ok {
+			deletePending()
+			return decision, nil
+		}
 	}
 	// Timeout — DON'T delete pending request. It persists so the TUI
 	// can still show it and the user can pre-approve for the next retry.

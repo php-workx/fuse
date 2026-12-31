@@ -25,6 +25,7 @@ func isNativeClaudeFileTool(toolName string) bool {
 	return ok
 }
 
+// handleNativeFileTool checks native agent file operations directly rather than as shell commands.
 func handleNativeFileTool(req HookRequest, stderr io.Writer, cfg *config.Config, dryRun bool) int {
 	// Native file tools don't use tag_overrides — dryrun always allows.
 	if dryRun {
@@ -51,7 +52,7 @@ func handleNativeFileTool(req HookRequest, stderr io.Writer, cfg *config.Config,
 	case core.DecisionSafe:
 		return 0
 	case core.DecisionBlocked:
-		fmt.Fprintf(stderr, "fuse:POLICY_BLOCK STOP. %s Do not retry this exact command. Ask the user for guidance.\n", result.Reason)
+		fmt.Fprintf(stderr, "fuse:POLICY_BLOCK STOP. %s Do not retry this exact command. Ask the user for guidance.\n", boundForAgent(result.Reason))
 		logHookEventWithVerdict(
 			req.SessionID,
 			extractCommandFromResult(result),

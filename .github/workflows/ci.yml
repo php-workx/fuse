@@ -1,6 +1,9 @@
 name: CI
 
 on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1"
   push:
     branches:
       - main
@@ -25,19 +28,31 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          # Keep Go 1.25.8 module compatibility; build with a supported compiler.
+          go-version: '1.26.x'
+          check-latest: true
           cache: true
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+
+      - name: Show compiler version
+        run: go version
 
       - name: Install just
-        uses: extractions/setup-just@v2
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: "1.60.0"
 
-      - name: Install tools
-        run: just install-dev
+      - name: Install locked tools
+        run: |
+          just install-dev
+          git diff --exit-code -- tools/go.mod tools/go.sum
 
       - name: Run quality gate (fmt, vet, lint, build, mod-tidy, actionlint, test, vuln)
         run: just check-local
@@ -45,15 +60,9 @@ jobs:
       - name: Enforce suppression budgets
         run: just budgets
 
-      - name: Upload coverage artifact
-        if: always()
-        run: |
-          go test -race -count=1 -coverprofile=coverage.out -covermode=atomic ./... || true
-        continue-on-error: true
-
       - name: Upload coverage reports to Codecov
-        if: always()
-        uses: codecov/codecov-action@v5
+        if: success()
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: ./coverage.out
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -72,13 +81,18 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          # Keep Go 1.25.8 module compatibility; build with a supported compiler.
+          go-version: '1.26.x'
+          check-latest: true
           cache: true
+
+      - name: Show compiler version
+        run: go version
 
       - name: Install shells (Linux)
         if: runner.os == 'Linux'
@@ -104,19 +118,31 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          # Keep Go 1.25.8 module compatibility; build with a supported compiler.
+          go-version: '1.26.x'
+          check-latest: true
           cache: true
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+
+      - name: Show compiler version
+        run: go version
 
       - name: Install just
-        uses: extractions/setup-just@v2
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: "1.60.0"
 
-      - name: Install golangci-lint
-        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.3
+      - name: Install locked golangci-lint
+        run: |
+          go -C tools install -mod=readonly github.com/golangci/golangci-lint/v2/cmd/golangci-lint
+          git diff --exit-code -- tools/go.mod tools/go.sum
 
       - name: Vet (GOOS=windows)
         run: GOOS=windows GOARCH=amd64 just vet
@@ -138,16 +164,23 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          # Keep Go 1.25.8 module compatibility; build with a supported compiler.
+          go-version: '1.26.x'
+          check-latest: true
           cache: true
 
+      - name: Show compiler version
+        run: go version
+
       - name: Install just
-        uses: extractions/setup-just@v2
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: "1.60.0"
 
       - name: Cross-build binaries
         run: just build-all
@@ -158,9 +191,42 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: trufflesecurity/trufflehog@main
+      - uses: trufflesecurity/trufflehog@3dc82c45120c916f3c5bbc5d56f4a75bbb70cb47 # v3.101.0
         with:
+          version: "3.101.0"
           extra_args: --results=verified,unknown
+
+  release-smoke:
+    name: Release Package Smoke Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs:
+      - check
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          cache: true
+
+      - run: go version
+
+      - name: Build unpublished release packages
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: "v2.20.7"
+          args: release --snapshot --clean --skip=publish
+        env:
+          HOMEBREW_TAP_GITHUB_TOKEN: ""
+
+      - name: Check packages and run the installed binary
+        run: bash scripts/smoke-release.sh dist

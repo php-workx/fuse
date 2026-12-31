@@ -232,10 +232,11 @@ func containsRedactionMarker(command string) bool {
 	return false
 }
 
+// parseErrorFingerprint groups recognizable parser diagnostics across spelling changes.
 func parseErrorFingerprint(reason string) (string, bool) {
 	lower := strings.ToLower(reason)
 	switch {
-	case strings.Contains(lower, "encountered )"):
+	case strings.Contains(lower, "encountered )"), strings.Contains(lower, "encountered `)`"):
 		return "unexpected-rparen", true
 	case strings.Contains(lower, "without closing quote"), strings.Contains(lower, "unterminated"):
 		return "unterminated-quote", true

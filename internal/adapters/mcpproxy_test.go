@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +137,9 @@ func TestProxyAgentToDownstream_MalformedPayloadReturnsParseError(t *testing.T) 
 }
 
 func TestRunMCPProxy_ReturnsWhenAgentClosesAndDownstreamStaysAlive(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a Unix shell")
+	}
 	tmpDir := t.TempDir()
 	t.Setenv("FUSE_HOME", tmpDir)
 
@@ -142,23 +147,59 @@ func TestRunMCPProxy_ReturnsWhenAgentClosesAndDownstreamStaysAlive(t *testing.T)
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		t.Fatalf("mkdir config dir: %v", err)
 	}
-	configYAML := "mcp_proxies:\n  - name: sleepy\n    command: /bin/sh\n    args:\n      - -c\n      - sleep 10\n    env: {}\n"
+	ready := filepath.Join(tmpDir, "child-ready")
+	script := `sleep 30 & echo "$!" > "$1"; wait`
+	configYAML := fmt.Sprintf("mcp_proxies:\n  - name: sleepy\n    command: /bin/sh\n    args:\n      - -c\n      - %q\n      - sh\n      - %q\n    env: {}\n", script, ready)
 	if err := os.WriteFile(config.ConfigPath(), []byte(configYAML), 0o644); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
+	agentIn, agentOut := io.Pipe()
+	defer agentOut.Close()
+	defer agentIn.Close()
 	done := make(chan error, 1)
 	go func() {
-		done <- RunMCPProxy("sleepy", strings.NewReader(""), io.Discard, io.Discard)
+		done <- RunMCPProxy("sleepy", agentIn, io.Discard, io.Discard)
 	}()
 
+	// Do not close the agent until the downstream has actually started its
+	// long-lived child. This proves shutdown rather than winning a start race.
+	var childPID int
+	deadline := time.After(5 * time.Second)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for childPID == 0 {
+		select {
+		case <-deadline:
+			t.Fatal("downstream did not start its child")
+		case err := <-done:
+			t.Fatalf("proxy exited before agent EOF: %v", err)
+		case <-ticker.C:
+			if data, err := os.ReadFile(ready); err == nil {
+				childPID, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+			}
+		}
+	}
+	resolved := false
+	defer func() {
+		if !resolved {
+			// Clean up the fixture's child even when testing a broken proxy.
+			if child, err := os.FindProcess(childPID); err == nil {
+				_ = child.Kill()
+			}
+		}
+	}()
+	if err := agentOut.Close(); err != nil {
+		t.Fatalf("close agent: %v", err)
+	}
 	select {
 	case err := <-done:
+		resolved = true
 		if err != nil {
 			t.Fatalf("RunMCPProxy returned error: %v", err)
 		}
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("RunMCPProxy hung after agent EOF while downstream kept stdout open")
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunMCPProxy hung after agent EOF with downstream child still alive")
 	}
 }
 

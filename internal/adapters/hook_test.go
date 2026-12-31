@@ -696,12 +696,14 @@ func TestBuildJudgeContext_ScriptWithinCwd(t *testing.T) {
 	}
 }
 
+// enableHookForTest isolates the state and enables the actual hook path.
 func enableHookForTest(t *testing.T) {
 	t.Helper()
 
-	// Use a very short hook timeout for tests so approval-waiting tests complete quickly.
+	// Allow the real classifier and SQLite logging to finish even on a slow
+	// race-enabled CI runner. Approval cancellation is tested separately.
 	old := hookTimeout
-	hookTimeout = 500 * time.Millisecond
+	hookTimeout = 5 * time.Second
 	t.Cleanup(func() { hookTimeout = old })
 
 	fuseHome := t.TempDir()

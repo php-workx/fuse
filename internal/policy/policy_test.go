@@ -10,11 +10,11 @@ import (
 	"github.com/php-workx/fuse/internal/core"
 )
 
-// TestHardcoded_AllCompile verifies that all 35 hardcoded patterns are valid
+// TestHardcoded_AllCompile verifies that all 36 hardcoded patterns are valid
 // compiled regexes (they use MustCompile, so this also confirms the count).
 func TestHardcoded_AllCompile(t *testing.T) {
-	if len(HardcodedBlocked) != 35 {
-		t.Fatalf("expected 35 hardcoded rules, got %d", len(HardcodedBlocked))
+	if len(HardcodedBlocked) != 36 {
+		t.Fatalf("expected 36 hardcoded rules, got %d", len(HardcodedBlocked))
 	}
 	for i, r := range HardcodedBlocked {
 		if r.Pattern == nil {
@@ -1007,5 +1007,29 @@ func TestEvaluateUserRules_SkipsNilCompiledRule(t *testing.T) {
 	dec, _ := EvaluateUserRules("test command", cfg)
 	if dec != "" {
 		t.Errorf("expected empty decision for nil compiled rule, got %q", dec)
+	}
+}
+
+// The hardcoded guard also protects callers that have not normalized argv
+// paths through the core classifier (including fallback/error paths).
+func TestHardcoded_RmCatastrophicTraversalWithoutNormalization(t *testing.T) {
+	for _, cmd := range []string{
+		"rm -r /tmp/../home",
+		"rm -R /tmp/..",
+		"rm -rf /tmp/foo/../../etc/",
+		"rm -rf /",
+	} {
+		if decision, _ := EvaluateHardcoded(cmd); decision != core.DecisionBlocked {
+			t.Errorf("%q: got %s, want BLOCKED", cmd, decision)
+		}
+	}
+	for _, cmd := range []string{
+		"rm -r /tmp/foo/../scratch",
+		"rm -rf /home/user/../other",
+		"rm -f /tmp/../home",
+	} {
+		if decision, _ := EvaluateHardcoded(cmd); decision == core.DecisionBlocked {
+			t.Errorf("%q: unexpectedly blocked", cmd)
+		}
 	}
 }

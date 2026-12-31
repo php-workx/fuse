@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -128,10 +129,7 @@ func isCatastrophicRmTarget(cmd string) bool {
 			return true
 		}
 		// Clean the path and check against catastrophic list.
-		clean := strings.TrimRight(f, "/")
-		if clean == "" {
-			clean = "/" // root
-		}
+		clean := path.Clean(f) // POSIX rm paths, including on Windows hosts
 		if catastrophicPaths[clean] {
 			return true
 		}
@@ -147,7 +145,9 @@ var HardcodedBlocked = []HardcodedRule{
 	// whether ANY argument targets a catastrophic path — including cases like
 	// `rm -rf ./safe /etc` where the catastrophic path is not the first argument.
 	{
-		Pattern:   regexp.MustCompile(`\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|f[a-zA-Z]*r)\b`),
+		// One short-flag cluster holding both flags in either order and any
+		// case of -r: -rf, -fr, -Rf, -rfv, -vfr.
+		Pattern:   regexp.MustCompile(`\brm\s+-[a-zA-Z]*([rR][a-zA-Z]*f|f[a-zA-Z]*[rR])`),
 		Reason:    "Recursive force-remove of system directory, home, or variable path",
 		Predicate: isCatastrophicRmTarget,
 	},
@@ -186,6 +186,15 @@ var HardcodedBlocked = []HardcodedRule{
 		Pattern:   regexp.MustCompile(`\brm\s+.*--recursive\b.*-f\b`),
 		Reason:    "Recursive force-remove (mixed flags) of system directory",
 		Predicate: isCatastrophicRmTarget,
+	},
+
+	// Every other recursive rm spelling at command position (-R -f, -r alone,
+	// --recursive alone, options after operands). Without -f, rm still deletes
+	// a home or system tree when run non-interactively.
+	{
+		Pattern:   regexp.MustCompile(`(^|/)rm\s`),
+		Reason:    "Recursive remove of system directory, home, or variable path",
+		Predicate: isRecursiveRmOfCatastrophicTarget,
 	},
 
 	// Filesystem formatting
@@ -258,7 +267,8 @@ var HardcodedBlocked = []HardcodedRule{
 	{
 		Pattern: regexp.MustCompile(
 			`\bsqlite3?\b.*\b(DELETE|DROP|INSERT|UPDATE|ALTER|ATTACH|DETACH|VACUUM|REINDEX)\b.*fuse\.db` +
-				`|\bsqlite3?\s+.*fuse\.db\b.*\b(DELETE|DROP|INSERT|UPDATE|ALTER|ATTACH|DETACH|VACUUM|REINDEX)\b`),
+				`|\bsqlite3?\s+.*fuse\.db\b.*\b(DELETE|DROP|INSERT|UPDATE|ALTER|ATTACH|DETACH|VACUUM|REINDEX)\b`,
+		),
 		Reason: "Cannot modify fuse database through mediated path",
 	},
 
@@ -268,7 +278,8 @@ var HardcodedBlocked = []HardcodedRule{
 	{
 		Pattern: regexp.MustCompile(
 			`(?i)\b(python[23]?|node|perl|ruby|(ba)?sh|pwsh|powershell(?:\.exe)?)\s+(-c|-e|--eval|-Command|-EncodedCommand)\b` +
-				`.*(~[/\\]\.fuse[/\\]|\.fuse[/\\]|\.claude[/\\]settings\.json|fuse\.db|secret\.key)`),
+				`.*(~[/\\]\.fuse[/\\]|\.fuse[/\\]|\.claude[/\\]settings\.json|fuse\.db|secret\.key)`,
+		),
 		Reason: "Cannot reference fuse-managed files through inline interpreter/eval",
 	},
 

@@ -248,3 +248,14 @@ func TestRunReplayEvents_HumanSummary(t *testing.T) {
 		}
 	}
 }
+
+func TestParseErrorFingerprint_ParenthesisDiagnosticVariants(t *testing.T) {
+	for _, reason := range []string{
+		"shell parse error: a command can only contain words and redirects; encountered )",
+		"shell parse error: a command can only contain words and redirects; encountered `)`",
+	} {
+		if got, ok := parseErrorFingerprint(reason); !ok || got != "unexpected-rparen" {
+			t.Errorf("parseErrorFingerprint(%q) = %q, %t; want unexpected-rparen, true", reason, got, ok)
+		}
+	}
+}
