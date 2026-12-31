@@ -15,6 +15,7 @@ import (
 const (
 	defaultLKGMaxAge   = 7 * 24 * time.Hour
 	lkgSuffix          = ".lkg"
+	lkgLockSuffix      = ".lock"
 	lkgClockSkew       = time.Minute
 	lkgHeaderAllowance = 8192
 )
@@ -57,6 +58,10 @@ func LoadSnapshot(path string, enabled bool, maxAge time.Duration, refresh bool)
 	}
 	_, lkgErr := os.Lstat(path + lkgSuffix)
 	if missing && os.IsNotExist(lkgErr) {
+		// The persistent refresh lock is evidence that a primary policy was previously configured.
+		if _, lockErr := os.Lstat(path + lkgSuffix + lkgLockSuffix); !os.IsNotExist(lockErr) {
+			return invalidSnapshot("prior policy refresh recorded, but both policy and LKG are missing")
+		}
 		return Snapshot{State: StateDefault, Code: "policy_default", Revision: digest(nil)}, nil
 	}
 	if !enabled {
@@ -90,7 +95,7 @@ func digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) 
 
 // saveLKGBytes serializes refreshes across hook processes and rejects stale readers.
 func saveLKGBytes(data []byte, sourcePath, lkgPath string) error {
-	lock, err := acquireLKGRefreshLock(lkgPath + ".lock")
+	lock, err := acquireLKGRefreshLock(lkgPath + lkgLockSuffix)
 	if err != nil {
 		return err
 	}

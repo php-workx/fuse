@@ -37,8 +37,10 @@ func TestRuntimeSnapshotPolicySettings(t *testing.T) {
 	if snap, err := Load(true); err != nil || snap.Policy.State != policy.StatePrimary {
 		t.Fatalf("primary state: %+v %v", snap.Policy, err)
 	}
-	if _, err := os.Stat(config.PolicyPath() + ".lkg"); !os.IsNotExist(err) {
-		t.Fatalf("disabled LKG created: %v", err)
+	for _, suffix := range []string{".lkg", ".lkg.lock"} {
+		if _, err := os.Stat(config.PolicyPath() + suffix); !os.IsNotExist(err) {
+			t.Fatalf("disabled LKG created %s: %v", suffix, err)
+		}
 	}
 	writeRuntimeFile(t, config.ConfigPath(), "policy_lkg: {max_age_days: 1}\n")
 	primary, err := Load(true)

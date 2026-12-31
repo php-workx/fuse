@@ -272,3 +272,30 @@ func TestPolicyIntegrityBusyRefreshLockPreservesPreviousLKG(t *testing.T) {
 		t.Fatalf("previous LKG overwritten: %+v %v", previous, err)
 	}
 }
+
+func TestPolicyIntegrityDualDeletionRetainsEvidenceOfPriorPolicy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.yaml")
+	if snap, err := LoadSnapshot(path, true, time.Hour, true); err != nil || snap.State != StateDefault {
+		t.Fatalf("fresh state: %+v %v", snap, err)
+	}
+	if err := os.WriteFile(path, []byte("rules: [{pattern: echo, action: block}]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSnapshot(path, true, time.Hour, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{path, path + lkgSuffix} {
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if snap, err := LoadSnapshot(path, true, time.Hour, true); err == nil || snap.State != StateInvalid {
+		t.Fatalf("deleted policy unexpectedly reset to defaults: %+v %v", snap, err)
+	}
+	if err := os.WriteFile(path, []byte("rules: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if snap, err := LoadSnapshot(path, true, time.Hour, true); err != nil || snap.State != StatePrimary || len(snap.Policy.Rules) != 0 {
+		t.Fatalf("explicit reset: %+v %v", snap, err)
+	}
+}
