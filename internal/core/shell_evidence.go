@@ -121,7 +121,7 @@ func (b *shellEvidenceBudget) visitRedirect(r *syntax.Redirect, local bool) {
 			if !target.known {
 				b.evidence.Merge(incompleteEvidence(EvidenceDynamicTarget))
 			} else if b.rawSource {
-				b.visitKnownRedirect(r, target.value, local)
+				b.visitKnownRedirect(r, target.value, local, filepath.IsAbs(target.value))
 			}
 		}
 	}
@@ -144,10 +144,14 @@ func directLocalRedirects(prog *syntax.File, depth int) map[*syntax.Redirect]str
 	return redirects
 }
 
-func (b *shellEvidenceBudget) visitKnownRedirect(r *syntax.Redirect, target string, local bool) {
-	if filepath.IsAbs(target) {
+func (b *shellEvidenceBudget) visitKnownRedirect(r *syntax.Redirect, target string, local, absolute bool) {
+	// Bash device names are special even on hosts that classify their spelling as relative.
+	if standardOutputDevice(target) {
+		return
+	}
+	if absolute {
 		// Keep the existing lexical absolute-path floor even for nested execution.
-		if !standardOutputDevice(target) && sensitiveOutputPath(filepath.Clean(target)) {
+		if sensitiveOutputPath(filepath.Clean(target)) {
 			b.evidence.Merge(NewAnalysisEvidence(AnalysisComplete, EvidenceSensitiveRedirect, DecisionApproval))
 		}
 		return
