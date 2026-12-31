@@ -19,23 +19,27 @@ const (
 
 // Analysis reason codes are stable and never contain request data.
 const (
-	EvidenceKnownSafe             = "known_safe"
-	EvidenceUserPolicy            = "user_policy"
-	EvidenceBuiltinRule           = "builtin_rule"
-	EvidenceHardcodedBlock        = "hardcoded_block"
-	EvidenceKnownRisk             = "known_risk"
-	EvidenceUnknownCommand        = "unknown_command"
-	EvidenceDynamicExecutable     = "dynamic_executable"
-	EvidenceParseError            = "parse_error"
-	EvidenceWrapperIncomplete     = "wrapper_incomplete"
-	EvidenceInspectionMissing     = "inspection_missing"
-	EvidenceInspectionTruncated   = "inspection_truncated"
-	EvidenceInspectionUnavailable = "inspection_unavailable"
-	EvidenceInspectionUnsupported = "inspection_unsupported"
-	EvidenceFileInspected         = "file_inspected"
-	EvidenceBudgetExhausted       = "analysis_budget_exhausted"
-	EvidenceInlineIncomplete      = "inline_incomplete"
-	EvidenceBinaryIdentity        = "binary_identity_unverified"
+	EvidenceKnownSafe               = "known_safe"
+	EvidenceUserPolicy              = "user_policy"
+	EvidenceBuiltinRule             = "builtin_rule"
+	EvidenceHardcodedBlock          = "hardcoded_block"
+	EvidenceKnownRisk               = "known_risk"
+	EvidenceUnknownCommand          = "unknown_command"
+	EvidenceDynamicExecutable       = "dynamic_executable"
+	EvidenceDynamicTarget           = "dynamic_target"
+	EvidenceDynamicPayload          = "dynamic_payload"
+	EvidenceDynamicContext          = "dynamic_context"
+	EvidenceShellDialectUnsupported = "unsupported_shell_dialect"
+	EvidenceParseError              = "parse_error"
+	EvidenceWrapperIncomplete       = "wrapper_incomplete"
+	EvidenceInspectionMissing       = "inspection_missing"
+	EvidenceInspectionTruncated     = "inspection_truncated"
+	EvidenceInspectionUnavailable   = "inspection_unavailable"
+	EvidenceInspectionUnsupported   = "inspection_unsupported"
+	EvidenceFileInspected           = "file_inspected"
+	EvidenceBudgetExhausted         = "analysis_budget_exhausted"
+	EvidenceInlineIncomplete        = "inline_incomplete"
+	EvidenceBinaryIdentity          = "binary_identity_unverified"
 )
 
 const maxEvidenceCodes = 32
@@ -146,6 +150,9 @@ func fileInspectionEvidence(inspection *FileInspection) AnalysisEvidence {
 		return completedEvidence("")
 	}
 	e := inspection.Evidence.Clone()
+	if slices.Contains(e.Codes, EvidenceBudgetExhausted) {
+		return e
+	}
 	if !inspection.Exists {
 		e.Merge(incompleteEvidence(EvidenceInspectionMissing))
 	}

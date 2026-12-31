@@ -305,13 +305,7 @@ func executeCodexShellCommand(ctx context.Context, command, cwd, sessionID strin
 		return "", "", 1, cwdErr
 	}
 
-	req := core.ShellRequest{
-		RawCommand: command,
-		Cwd:        cwd,
-		Source:     "codex",
-		SessionID:  sessionID,
-		URLPolicy:  snapshot.URLs,
-	}
+	req := core.ShellRequest{Context: ctx, RawCommand: command, Cwd: cwd, Source: "codex", SessionID: sessionID, URLPolicy: snapshot.URLs}
 
 	result, err := core.Classify(req, evaluator)
 	if err != nil {

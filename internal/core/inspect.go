@@ -1,10 +1,8 @@
 package core
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +31,13 @@ type FileInspection struct {
 // patterns based on the file extension. If maxBytes <= 0, DefaultMaxBytes is
 // used. Symlinks are resolved before reading.
 func InspectFile(path string, maxBytes int64) (*FileInspection, error) {
+	return inspectFileWithBudget(path, maxBytes, &analysisRun{})
+}
+
+func inspectFileWithBudget(path string, maxBytes int64, run *analysisRun) (*FileInspection, error) {
+	if run.exhausted() {
+		return limitedFileInspection(path, 0, EvidenceBudgetExhausted), nil
+	}
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxBytes
 	}
@@ -80,10 +85,29 @@ func InspectFile(path string, maxBytes int64) (*FileInspection, error) {
 	truncated := info.Size() > maxBytes
 	result.Truncated = truncated
 
-	// 4. Read file content (up to maxBytes).
-	content, hash, err := readFileForInspection(resolved, maxBytes, truncated)
+	// 4. Require the complete digest, within byte and cancellation limits.
+	if !run.canHashSize(info.Size(), maxReferencedFileHashBytes) {
+		return limitedFileInspection(resolved, info.Size(), EvidenceBudgetExhausted), nil
+	}
+	content, hash, err := hashBoundedFile(resolved, info, maxBytes, run)
+	if errors.Is(err, errAnalysisBudget) {
+		return limitedFileInspection(resolved, info.Size(), EvidenceBudgetExhausted), nil
+	}
+	if errors.Is(err, errAnalysisInputChanged) {
+		return limitedFileInspection(resolved, info.Size(), EvidenceInspectionUnavailable), nil
+	}
 	if err != nil {
 		return nil, err
+	}
+	latest, err := os.Stat(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if !sameObservedFile(info, latest) {
+		return limitedFileInspection(resolved, info.Size(), EvidenceInspectionUnavailable), nil
+	}
+	if run.exhausted() {
+		return limitedFileInspection(resolved, info.Size(), EvidenceBudgetExhausted), nil
 	}
 	result.Hash = hash
 
@@ -91,33 +115,11 @@ func InspectFile(path string, maxBytes int64) (*FileInspection, error) {
 	return dispatchScannerAndInfer(result, resolved, content, truncated)
 }
 
-// readFileForInspection reads the file content (up to maxBytes) and computes its SHA-256 hash.
-func readFileForInspection(resolved string, maxBytes int64, truncated bool) ([]byte, string, error) {
-	f, err := os.Open(resolved)
-	if err != nil {
-		return nil, "", err
+func limitedFileInspection(path string, size int64, code string) *FileInspection {
+	return &FileInspection{
+		Path: path, Exists: true, Size: size, Decision: DecisionApproval,
+		Reason: "complete file inspection unavailable", Evidence: incompleteEvidence(code),
 	}
-	defer func() { _ = f.Close() }()
-
-	var content []byte
-	hasher := sha256.New()
-	if truncated {
-		content = make([]byte, maxBytes)
-		n, readErr := io.ReadFull(io.TeeReader(f, hasher), content)
-		if readErr != nil && readErr != io.ErrUnexpectedEOF {
-			return nil, "", readErr
-		}
-		content = content[:n]
-		if _, copyErr := io.Copy(hasher, f); copyErr != nil {
-			return nil, "", copyErr
-		}
-	} else {
-		content, err = io.ReadAll(io.TeeReader(f, hasher))
-		if err != nil {
-			return nil, "", err
-		}
-	}
-	return content, hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 // dispatchScannerAndInfer selects the scanner based on file extension, runs it,
@@ -245,12 +247,20 @@ func DetectReferencedFile(subCommand string) string {
 	args := parts[1:]
 
 	switch invoker {
-	case "python", "python3":
+	case "python", "python2", "python3":
 		return extractFile(args, []string{".py"}, []string{"-c", "-m"})
 	case "node":
-		return extractFile(args, []string{".js", ".ts"}, []string{"-e", "--eval", "-p", "--print"})
+		return extractFile(args, []string{".js", ".ts", ".mjs", ".mts"}, []string{"-e", "--eval", "-p", "--print"})
+	case "source", ".":
+		if len(args) > 0 && args[0] == "--" {
+			args = args[1:]
+		}
+		if len(args) > 0 {
+			return args[0]
+		}
+		return ""
 	case "bash", "sh":
-		return extractFile(args, []string{".sh"}, []string{"-c"})
+		return extractFile(args, []string{".sh", ".bash"}, []string{"-c"})
 	case "powershell", "powershell.exe", "pwsh", "pwsh.exe":
 		return extractFile(args, []string{".ps1"}, []string{"-c", "-command", "-encodedcommand", "-enc"})
 	case "cmd", "cmd.exe":

@@ -1,9 +1,8 @@
 package core
 
 import (
-	"crypto/sha256"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -12,9 +11,10 @@ import (
 
 // binaryEntry caches hash and stat metadata for a verified binary.
 type binaryEntry struct {
-	hash  string
-	mtime time.Time
-	size  int64
+	hash     string
+	mtime    time.Time
+	size     int64
+	observed os.FileInfo
 }
 
 // BinaryTOFU implements Trust-on-First-Use verification for interpreter binaries.
@@ -59,6 +59,10 @@ func IsInterpreter(command string) bool {
 // Returns (decision, reason). Empty decision means TOFU passed or not applicable.
 // Uses stat-based caching: only re-hashes when mtime or size changes.
 func (t *BinaryTOFU) Verify(resolvedPath string) (Decision, string) {
+	return t.verifyWithBudget(resolvedPath, &analysisRun{}, os.Stat)
+}
+
+func (t *BinaryTOFU) verifyWithBudget(resolvedPath string, run *analysisRun, stat func(string) (os.FileInfo, error)) (Decision, string) {
 	isInterpreter := t.isInterpreter
 	if isInterpreter == nil {
 		isInterpreter = IsInterpreter
@@ -67,40 +71,47 @@ func (t *BinaryTOFU) Verify(resolvedPath string) (Decision, string) {
 		return "", ""
 	}
 	basename := filepath.Base(resolvedPath)
-
-	for {
-		info, err := os.Stat(resolvedPath)
+	for attempt := 0; attempt < maxBinaryVerifyAttempts; attempt++ {
+		if !run.consumeRead() {
+			return DecisionApproval, "binary identity analysis budget exhausted"
+		}
+		info, err := stat(resolvedPath)
 		if err != nil {
 			return DecisionApproval, fmt.Sprintf("cannot stat binary %s: %v", basename, err)
 		}
-
+		if !info.Mode().IsRegular() {
+			return DecisionApproval, "binary identity is not a regular file"
+		}
 		if t.cachedAndUnchanged(resolvedPath, info) {
 			return "", ""
 		}
-
-		currentHash, err := hashFile(resolvedPath)
+		if !run.canHashSize(info.Size(), maxAnalysisHashedBytes) {
+			return DecisionApproval, "binary identity analysis budget exhausted"
+		}
+		_, currentHash, err := hashBoundedFile(resolvedPath, info, 0, run)
+		if errors.Is(err, errAnalysisInputChanged) {
+			continue
+		}
 		if err != nil {
 			return DecisionApproval, fmt.Sprintf("cannot verify binary identity for %s: %v", basename, err)
 		}
-
-		latestInfo, err := os.Stat(resolvedPath)
+		latestInfo, err := stat(resolvedPath)
 		if err != nil {
 			return DecisionApproval, fmt.Sprintf("cannot stat binary %s: %v", basename, err)
 		}
-		if !latestInfo.ModTime().Equal(info.ModTime()) || latestInfo.Size() != info.Size() {
-			continue // File changed during hashing — retry.
+		if !sameObservedFile(info, latestInfo) {
+			continue
 		}
-
 		return t.compareAndStore(resolvedPath, basename, currentHash, latestInfo)
 	}
+	return DecisionApproval, "binary changed repeatedly during identity verification"
 }
 
-// cachedAndUnchanged returns true if the entry is cached and stat metadata matches.
 func (t *BinaryTOFU) cachedAndUnchanged(path string, info os.FileInfo) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	entry, exists := t.entries[path]
-	return exists && entry.mtime.Equal(info.ModTime()) && entry.size == info.Size()
+	return exists && entry.mtime.Equal(info.ModTime()) && entry.size == info.Size() && os.SameFile(entry.observed, info)
 }
 
 // compareAndStore checks the newly computed hash against any cached entry and
@@ -110,7 +121,7 @@ func (t *BinaryTOFU) compareAndStore(path, basename, currentHash string, info os
 	defer t.mu.Unlock()
 
 	entry, exists := t.entries[path]
-	if exists && entry.mtime.Equal(info.ModTime()) && entry.size == info.Size() {
+	if exists && entry.hash == currentHash && entry.mtime.Equal(info.ModTime()) && entry.size == info.Size() && os.SameFile(entry.observed, info) {
 		return "", "" // Another goroutine updated while we were hashing.
 	}
 	if exists && entry.hash != currentHash {
@@ -120,7 +131,7 @@ func (t *BinaryTOFU) compareAndStore(path, basename, currentHash string, info os
 		)
 	}
 
-	t.entries[path] = binaryEntry{hash: currentHash, mtime: info.ModTime(), size: info.Size()}
+	t.entries[path] = binaryEntry{hash: currentHash, mtime: info.ModTime(), size: info.Size(), observed: info}
 	return "", ""
 }
 
@@ -129,21 +140,6 @@ func hashPrefix(hash string) string {
 		return hash
 	}
 	return hash[:12]
-}
-
-// hashFile returns the hex-encoded SHA-256 hash of a file using streaming I/O.
-// Avoids reading the entire file into memory (prevents OOM on large binaries).
-func hashFile(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
 // defaultTOFU is the session-scoped singleton used by the classification pipeline.
@@ -155,10 +151,14 @@ var (
 
 // VerifyBinaryIdentity checks the interpreter binary using the session-scoped TOFU.
 func VerifyBinaryIdentity(resolvedPath string) (Decision, string) {
+	return verifyBinaryIdentityWithBudget(resolvedPath, &analysisRun{})
+}
+
+func verifyBinaryIdentityWithBudget(resolvedPath string, run *analysisRun) (Decision, string) {
 	defaultTOFUMu.Lock()
 	t := defaultTOFU
 	defaultTOFUMu.Unlock()
-	return t.Verify(resolvedPath)
+	return t.verifyWithBudget(resolvedPath, run, os.Stat)
 }
 
 // ResetBinaryTOFU clears the session cache. Safe for concurrent use.

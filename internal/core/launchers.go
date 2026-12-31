@@ -193,6 +193,14 @@ func extractLauncherCommand(tokens []string, i int, spec launcherSpec) (string, 
 		return cmd, ok
 	}
 
+	start, ok := launcherArgvStart(tokens, j, spec)
+	if !ok {
+		return "", false
+	}
+	return joinLauncherArgs(tokens[start:]), true
+}
+
+func launcherArgvStart(tokens []string, j int, spec launcherSpec) (int, bool) {
 	positionals := spec.positionals
 	sawCommandFlag := false
 	for j < len(tokens) {
@@ -206,7 +214,7 @@ func extractLauncherCommand(tokens []string, i int, spec launcherSpec) (string, 
 			continue
 		}
 		if spec.noCommandFlags[t] {
-			return "", false
+			return 0, false
 		}
 		if spec.commandFlags[t] {
 			j++
@@ -232,15 +240,15 @@ func extractLauncherCommand(tokens []string, i int, spec launcherSpec) (string, 
 		break
 	}
 	if spec.untilDashDash && (j == 0 || tokens[j-1] != "--") {
-		return "", false
+		return 0, false
 	}
 	if spec.requireCommandFlag && !sawCommandFlag {
-		return "", false
+		return 0, false
 	}
 	if j >= len(tokens) {
-		return "", false
+		return 0, false
 	}
-	return joinLauncherArgs(tokens[j:]), true
+	return j, true
 }
 
 // launcherArgumentStart skips a required subcommand or rejects a different
@@ -292,7 +300,7 @@ func launcherShellCommand(args []string, spec launcherSpec) (string, bool) {
 func joinLauncherArgs(tokens []string) string {
 	quoted := make([]string, len(tokens))
 	for k, t := range tokens {
-		if strings.ContainsAny(t, " \t\n;|&()<>'\"\\`") {
+		if strings.ContainsAny(t, " \t\n;|&()<>'\"\\`$*?[]{}~") {
 			t = "'" + strings.ReplaceAll(t, "'", `'\''`) + "'"
 		}
 		quoted[k] = t
@@ -322,7 +330,10 @@ func gitCommandWithoutGlobalOptions(tokens []string, i int) (string, bool) {
 // each part's normalized form, and the commands nested inside each part.
 func appendInnerCommand(result *ClassifiedCommand, innerCmd string, depth int, propagateFailure bool) {
 	result.Inner = append(result.Inner, innerCmd)
-	if depth >= maxRecursionDepth {
+	if result.budget == nil {
+		result.budget = &analysisRun{}
+	}
+	if depth >= maxRecursionDepth || !result.budget.consumeText(innerCmd) {
 		result.Evidence.Merge(incompleteEvidence(EvidenceBudgetExhausted))
 		return
 	}
@@ -334,7 +345,7 @@ func appendInnerCommand(result *ClassifiedCommand, innerCmd string, depth int, p
 		result.Inner = append(result.Inner, split...)
 	}
 	for _, part := range parts {
-		inner := classificationNormalizeRecursive(part, depth+1)
+		inner := classificationNormalizeRecursive(part, depth+1, result.budget)
 		result.Evidence.Merge(inner.Evidence)
 		if inner.ExtractionFailed {
 			result.Evidence.Merge(incompleteEvidence(EvidenceWrapperIncomplete))
@@ -347,6 +358,9 @@ func appendInnerCommand(result *ClassifiedCommand, innerCmd string, depth int, p
 			result.Inner = append(result.Inner, inner.Outer)
 		}
 		result.Inner = append(result.Inner, inner.Inner...)
+		if inner.ForeignContext {
+			result.ForeignContext = true
+		}
 		if inner.EscalateClassification {
 			result.EscalateClassification = true
 		}

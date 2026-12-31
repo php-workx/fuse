@@ -159,6 +159,8 @@ Stable evidence IDs contain no source text:
 | `hardcoded_block` | Mandatory blocked rule |
 | `unknown_command` | Unmatched literal fallback |
 | `dynamic_executable` | Unresolved or empty executable word |
+| `dynamic_target`, `dynamic_payload`, `dynamic_context` | Unresolved target, executable text or execution context |
+| `unsupported_shell_dialect` | Explicit code in an unmodeled shell dialect |
 | `parse_error`, `wrapper_incomplete`, `inline_incomplete` | Parse or nested extraction incomplete |
 | `analysis_budget_exhausted` | Input or extraction limit reached |
 | `inspection_missing`, `inspection_unavailable`, `inspection_truncated`, `inspection_unsupported` | Referenced file could not be fully inspected |
@@ -171,9 +173,8 @@ cannot bind a scoped grant if its cwd is relative or unresolved. Scoped requests
 cannot reuse an ordinary cached approval. An MCP proxy without a stable downstream
 request identity denies incomplete analysis rather than forwarding under a broad
 grant. This does not claim that arbitrary dynamic targets, interpreter input or
-shell dialects are fully analyzed. In this incremental evidence model, some executable
-globs, brace expansions, and opaque `eval` or interpreter bodies may still be
-reported as unknown or analyzed by existing risk heuristics. Role-sensitive
-analysis and stronger general approval context are separate work. Existing ordinary approval records retain
+shell dialects are fully analyzed. See [shell analysis coverage and limits](SHELL_ANALYSIS.md)
+for the supported role-aware subset and request budgets. Stronger general
+approval context is separate work. Existing ordinary approval records retain
 the legacy scope and lifecycle; their integrity and one-use lifecycle are not
 covered by this scoped-grant change.

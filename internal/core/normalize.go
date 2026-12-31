@@ -129,14 +129,28 @@ func stripNonASCIIWhitespace(s string) string {
 // after stripping wrappers and paths, plus any inner commands from
 // bash -c / sh -c or ssh invocations.
 func ClassificationNormalize(subCommand string) ClassifiedCommand {
-	return classificationNormalizeRecursive(subCommand, 0)
+	return classificationNormalizeWithBudget(subCommand, &analysisRun{})
+}
+
+func classificationNormalizeWithBudget(subCommand string, run *analysisRun) ClassifiedCommand {
+	return classificationNormalizeRecursive(subCommand, 0, run)
 }
 
 const maxRecursionDepth = 3
 
 // classificationNormalizeRecursive unwraps commands while honoring the recursion bound.
-func classificationNormalizeRecursive(subCommand string, depth int) ClassifiedCommand {
-	result := ClassifiedCommand{Evidence: executableEvidence(subCommand)}
+func classificationNormalizeRecursive(subCommand string, depth int, run *analysisRun, prior ...AnalysisEvidence) ClassifiedCommand {
+	result := ClassifiedCommand{budget: run}
+	if !run.consumeText(subCommand) {
+		result.Evidence = incompleteEvidence(EvidenceBudgetExhausted)
+		result.Outer = subCommand
+		return result
+	}
+	if len(prior) > 0 {
+		result.Evidence = prior[0].Clone()
+	} else {
+		result.Evidence = run.roleEvidence(subCommand)
+	}
 
 	tokens, unbalancedQuotes := tokenizeQuoteAware(subCommand)
 	if len(tokens) == 0 {
@@ -162,40 +176,17 @@ func classificationNormalizeRecursive(subCommand string, depth int) ClassifiedCo
 	}
 
 	// Extract basename from first token if it contains path separators.
-	firstToken := normalizedExecutionToken(subCommand, tokens, i, &result)
+	firstToken := tokens[i]
 	if shouldExtractBasenameToken(firstToken) {
 		normalizedToken := strings.ReplaceAll(firstToken, `\`, "/")
 		firstToken = filepath.Base(normalizedToken)
 	}
 
-	// Check for bash -c / sh -c pattern.
-	if (firstToken == "bash" || firstToken == "sh") && i+1 < len(tokens) {
-		if handleBashC(tokens, i, depth, unbalancedQuotes, &result) {
-			return result
-		}
+	if foreignContainerExecution(firstToken, tokens[i+1:]) {
+		result.ForeignContext = true
 	}
-
-	// Check for powershell / pwsh pattern.
-	lowerFirst := strings.ToLower(firstToken)
-	if (lowerFirst == "powershell.exe" || lowerFirst == "powershell" ||
-		lowerFirst == "pwsh.exe" || lowerFirst == "pwsh") && i+1 < len(tokens) {
-		if handlePowerShellCommand(tokens, i, depth, unbalancedQuotes, &result) {
-			return result
-		}
-	}
-
-	// Check for cmd.exe /c pattern.
-	if (lowerFirst == "cmd.exe" || lowerFirst == "cmd") && i+1 < len(tokens) {
-		if handleCmdC(tokens, i, depth, unbalancedQuotes, &result) {
-			return result
-		}
-	}
-
-	// Check for wsl wrapper pattern.
-	if (lowerFirst == "wsl.exe" || lowerFirst == "wsl") && i+1 < len(tokens) {
-		if handleWslCommand(tokens, i, depth, unbalancedQuotes, &result) {
-			return result
-		}
+	if handleInterpreterWrapper(tokens, i, depth, unbalancedQuotes, firstToken, &result) {
+		return result
 	}
 
 	// Check for ssh pattern.
@@ -270,20 +261,36 @@ func handleSSH(tokens []string, i, depth int, result *ClassifiedCommand) bool {
 		return false
 	}
 	result.Outer = strings.Join(tokens[i:], " ")
+	result.ForeignContext = true
 	appendInnerCommand(result, remoteCmd, depth, false)
 	return true
 }
 
 func handleFindExecShell(tokens []string, i, depth int, unbalancedQuotes bool, result *ClassifiedCommand) bool {
-	innerCmd, ok, found := extractFindExecShell(tokens, i)
-	if ok && !unbalancedQuotes {
-		setOuterAndRecursiveInner(tokens, i, innerCmd, depth, result)
-		return true
-	}
-	if found {
+	ranges, complete := findExecRanges(tokens, i)
+	if !complete || (len(ranges) > 0 && unbalancedQuotes) {
 		result.ExtractionFailed = true
+		return false
 	}
-	return false
+	if len(ranges) == 0 {
+		return false
+	}
+	result.Outer = strings.Join(tokens[i:], " ")
+	for _, r := range ranges {
+		if r.directoryContext {
+			result.ForeignContext = true
+			result.Evidence.Merge(incompleteEvidence(EvidenceDynamicContext))
+		}
+		child := tokens[r.start:r.end]
+		innerCmd := joinLauncherArgs(child)
+		if isShellBinaryToken(child[0]) {
+			if payload, ok := extractBashCInner(child, 0); ok {
+				innerCmd = payload
+			}
+		}
+		appendInnerCommand(result, innerCmd, depth, false)
+	}
+	return true
 }
 
 func handleXargsShell(tokens []string, i, depth int, unbalancedQuotes bool, result *ClassifiedCommand) bool {
@@ -342,18 +349,43 @@ func setOuterAndRecursiveInner(tokens []string, i int, innerCmd string, depth in
 	appendInnerCommand(result, innerCmd, depth, true)
 }
 
-func extractFindExecShell(tokens []string, i int) (string, bool, bool) {
+type argvRange struct {
+	start, end       int
+	directoryContext bool
+}
+
+func findExecRanges(tokens []string, i int) ([]argvRange, bool) {
+	var ranges []argvRange
 	for j := i + 1; j < len(tokens); j++ {
-		if tokens[j] != "-exec" && tokens[j] != "-execdir" {
+		if findPredicateTakesValue(tokens[j]) {
+			j++
 			continue
 		}
-		if j+1 >= len(tokens) || !isShellBinaryToken(tokens[j+1]) {
-			return "", false, false
+		switch tokens[j] {
+		case "-exec", "-execdir", "-ok", "-okdir":
+			directoryContext := tokens[j] == "-execdir" || tokens[j] == "-okdir"
+			start := j + 1
+			j = start
+			for j < len(tokens) && tokens[j] != ";" && tokens[j] != "+" {
+				j++
+			}
+			if j == start || j >= len(tokens) {
+				return ranges, false
+			}
+			ranges = append(ranges, argvRange{start: start, end: j, directoryContext: directoryContext})
 		}
-		innerCmd, ok := extractBashCInner(tokens, j+1)
-		return innerCmd, ok, true
 	}
-	return "", false, false
+	return ranges, true
+}
+
+func findPredicateTakesValue(token string) bool {
+	switch token {
+	case "-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-type", "-xtype", "-size",
+		"-user", "-group", "-uid", "-gid", "-mtime", "-mmin", "-atime", "-ctime", "-newer",
+		"-maxdepth", "-mindepth", "-printf", "-fprintf", "-fprint", "-fprint0":
+		return true
+	}
+	return false
 }
 
 func extractXargsShell(tokens []string, i int) (string, bool, bool) {
@@ -528,7 +560,13 @@ func stripWrappers(tokens []string, i int, result *ClassifiedCommand) int {
 		// Skip wrapper-specific flags and arguments.
 		switch base {
 		case "sudo":
+			start := i
 			i = skipSudoArgs(tokens, i)
+			for _, flag := range tokens[start:min(i, len(tokens))] {
+				if flag == "--chdir" || strings.HasPrefix(flag, "--chdir=") || strings.HasPrefix(flag, "-D") {
+					result.ForeignContext = true
+				}
+			}
 		case "doas":
 			i = skipDoasArgs(tokens, i)
 		case "env":
@@ -544,6 +582,7 @@ func stripWrappers(tokens []string, i int, result *ClassifiedCommand) int {
 		case "taskset":
 			i = skipTasksetArgs(tokens, i)
 		case "chroot":
+			result.ForeignContext = true
 			i = skipChrootArgs(tokens, i)
 		case "setsid":
 			i = skipSetsidArgs(tokens, i)
@@ -599,6 +638,10 @@ func skipSudoArgs(tokens []string, i int) int {
 			i += 2 // skip flag and its argument
 			continue
 		}
+		if strings.HasPrefix(t, "--chdir=") {
+			i++
+			continue
+		}
 		// Combined short flags like -iu, -su, etc.
 		if skip := skipCombinedFlag(t, 'u'); skip > 0 {
 			i += skip
@@ -645,6 +688,8 @@ var envFlagSkipCount = map[string]int{
 	"-0":                   1,
 	"--null":               1,
 	"-u":                   2,
+	"-C":                   2,
+	"--chdir":              2,
 	"--unset":              2,
 }
 
@@ -656,6 +701,12 @@ func skipEnvArgs(tokens []string, i int, result *ClassifiedCommand) int {
 		if t == "--" {
 			i++
 			break
+		}
+		if t == "-S" || t == "--split-string" || strings.HasPrefix(t, "--split-string=") {
+			result.Evidence.Merge(incompleteEvidence(EvidenceWrapperIncomplete))
+		}
+		if t == "-C" || t == "--chdir" || strings.HasPrefix(t, "--chdir=") {
+			result.ForeignContext = true
 		}
 		if skip, ok := envFlagSkipCount[t]; ok {
 			i += skip
@@ -1466,16 +1517,66 @@ func handleWslCommand(tokens []string, i, depth int, unbalancedQuotes bool, resu
 	}
 
 	result.Outer = strings.Join(tokens[i:], " ")
+	result.ForeignContext = true
+	result.Evidence.Merge(incompleteEvidence(EvidenceDynamicContext))
 
 	appendWindowsWrapperInner(result, innerCmd, depth, unbalancedQuotes)
 	return true
 }
 
-// appendWindowsWrapperInner preserves the existing wrapper command list and
-// propagates the analysis evidence of its recursively discovered execution paths.
+func handleInterpreterWrapper(tokens []string, i, depth int, unbalancedQuotes bool, firstToken string, result *ClassifiedCommand) bool {
+	if firstToken == "eval" && i+1 < len(tokens) {
+		start := i + 1
+		if tokens[start] == "--" {
+			start++
+		}
+		result.Outer = strings.Join(tokens[i:], " ")
+		if start < len(tokens) {
+			appendInnerCommand(result, strings.Join(tokens[start:], " "), depth, false)
+		}
+		return true
+	}
+	// Check for bash -c / sh -c pattern.
+	if (firstToken == "bash" || firstToken == "sh") && i+1 < len(tokens) {
+		if handleBashC(tokens, i, depth, unbalancedQuotes, result) {
+			return true
+		}
+	}
+
+	// Check for powershell / pwsh pattern.
+	lowerFirst := strings.ToLower(firstToken)
+	if (lowerFirst == "powershell.exe" || lowerFirst == "powershell" ||
+		lowerFirst == "pwsh.exe" || lowerFirst == "pwsh") && i+1 < len(tokens) {
+		if handlePowerShellCommand(tokens, i, depth, unbalancedQuotes, result) {
+			return true
+		}
+	}
+
+	// Check for cmd.exe /c pattern.
+	if (lowerFirst == "cmd.exe" || lowerFirst == "cmd") && i+1 < len(tokens) {
+		if handleCmdC(tokens, i, depth, unbalancedQuotes, result) {
+			return true
+		}
+	}
+
+	// Check for wsl wrapper pattern.
+	if (lowerFirst == "wsl.exe" || lowerFirst == "wsl") && i+1 < len(tokens) {
+		if handleWslCommand(tokens, i, depth, unbalancedQuotes, result) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// Preserve Windows wrapper child evidence while using the same request budget
+// and context propagation as the Bash-compatible extraction path.
 func appendWindowsWrapperInner(result *ClassifiedCommand, inner string, depth int, unbalancedQuotes bool) {
 	result.Inner = append(result.Inner, inner)
-	if depth >= maxRecursionDepth {
+	if result.budget == nil {
+		result.budget = &analysisRun{}
+	}
+	if depth >= maxRecursionDepth || !result.budget.consumeText(inner) {
 		result.Evidence.Merge(incompleteEvidence(EvidenceBudgetExhausted))
 		return
 	}
@@ -1483,11 +1584,12 @@ func appendWindowsWrapperInner(result *ClassifiedCommand, inner string, depth in
 		result.Evidence.Merge(incompleteEvidence(EvidenceWrapperIncomplete))
 		return
 	}
-	child := classificationNormalizeRecursive(inner, depth+1)
+	child := classificationNormalizeRecursive(inner, depth+1, result.budget)
 	result.Inner = append(result.Inner, child.Inner...)
 	result.Evidence.Merge(child.Evidence)
 	if child.ExtractionFailed {
 		result.Evidence.Merge(incompleteEvidence(EvidenceWrapperIncomplete))
 	}
+	result.ForeignContext = result.ForeignContext || child.ForeignContext
 	result.EscalateClassification = result.EscalateClassification || child.EscalateClassification
 }
