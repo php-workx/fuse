@@ -57,16 +57,12 @@ func TestReplayExplicitProfileAndDenominator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rec := range []db.EventRecord{
+	logSyntheticReplayEvents(t, database, []db.EventRecord{
 		{Command: "fuse-synthetic-unknown", Decision: "SAFE", Source: "hook"},
 		{Command: "fuse-synthetic-unknown", Decision: "SAFE", Source: "hook"},
 		{Command: "echo [REDACTED]", Decision: "SAFE", Source: "hook"},
 		{Command: "echo data …[truncated]", Decision: "SAFE", Source: "hook"},
-	} {
-		if err := database.LogEvent(&rec); err != nil {
-			t.Fatal(err)
-		}
-	}
+	})
 	if err := database.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -135,19 +131,12 @@ func TestReplayComparableKeysDoNotDoubleCountPreviouslyReviewedCommand(t *testin
 		t.Fatal(err)
 	}
 	defer database.Close()
-	for _, rec := range []db.EventRecord{
+	logSyntheticReplayEvents(t, database, []db.EventRecord{
 		{Command: "fuse-synthetic-unknown", Decision: "SAFE", Source: "hook"},
 		{Command: "fuse-synthetic-unknown", Decision: "APPROVAL", Source: "hook"},
 		{Command: "mcp__test__tool:{}", Decision: "SAFE", Source: "hook"},
-	} {
-		if err := database.LogEvent(&rec); err != nil {
-			t.Fatal(err)
-		}
-	}
-	report, err := buildReplayEventsReport(database, policy.NewEvaluator(nil), nil, 0, 0, config.ProfileDefaults(config.ProfileStrict))
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
+	report := mustBuildSyntheticReplayReport(t, database, config.ProfileStrict)
 	if report.ComparableNewApprovalPromptKeys != 0 || report.ComparableEvents != 2 {
 		t.Fatalf("new keys=%d comparable=%d", report.ComparableNewApprovalPromptKeys, report.ComparableEvents)
 	}
@@ -159,7 +148,7 @@ func TestReplaySyntheticProfileMatrix(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer database.Close()
-	for _, rec := range []db.EventRecord{
+	logSyntheticReplayEvents(t, database, []db.EventRecord{
 		{Command: "echo sample", Decision: "SAFE", Source: "hook"},
 		{Command: "fuse-synthetic-unknown-b5", Decision: "SAFE", Source: "hook"},
 		{Command: "fuse-synthetic-unknown-b5", Decision: "SAFE", Source: "hook"},
@@ -167,19 +156,12 @@ func TestReplaySyntheticProfileMatrix(t *testing.T) {
 		{Command: "rm -rf /", Decision: "BLOCKED", Source: "hook"},
 		{Command: "echo [REDACTED]", Decision: "SAFE", Source: "hook"},
 		{Command: "echo …[truncated]", Decision: "SAFE", Source: "hook"},
-	} {
-		if err := database.LogEvent(&rec); err != nil {
-			t.Fatal(err)
-		}
-	}
+	})
 	for _, tc := range []struct {
 		profile                  string
 		currentApproval, newKeys int
 	}{{config.ProfileRelaxed, 1, 0}, {config.ProfileStrict, 3, 1}} {
-		report, err := buildReplayEventsReport(database, policy.NewEvaluator(nil), nil, 0, 0, config.ProfileDefaults(tc.profile))
-		if err != nil {
-			t.Fatal(err)
-		}
+		report := mustBuildSyntheticReplayReport(t, database, tc.profile)
 		if report.Total != 7 || report.ComparableEvents != 5 || report.ComparableUniqueKeys != 4 ||
 			report.ComparableHistoricalApprovalEvents != 1 || report.ComparableHistoricalApprovalKeys != 1 ||
 			report.ComparableCurrentApprovalEvents != tc.currentApproval || report.ComparableNewApprovalPromptKeys != tc.newKeys ||
@@ -198,7 +180,7 @@ func TestReplayComparableDenominatorExcludesMissingCommandsAndInvalidDecisions(t
 		t.Fatal(err)
 	}
 	defer database.Close()
-	for _, rec := range []db.EventRecord{
+	logSyntheticReplayEvents(t, database, []db.EventRecord{
 		{Command: "", Decision: "BLOCKED", Source: "hook", Reason: "synthetic integrity failure"},
 		{Command: " \t\n", Decision: "BLOCKED", Source: "hook"},
 		{Command: "", Decision: "APPROVAL", Source: "mcp-proxy"},
@@ -207,15 +189,8 @@ func TestReplayComparableDenominatorExcludesMissingCommandsAndInvalidDecisions(t
 		{Command: "fuse-synthetic-unknown-b5", Decision: "PENDING", Source: "hook"},
 		{Command: "fuse-synthetic-invalid-label", Decision: "UNKNOWN", Source: "hook"},
 		{Command: "fuse-synthetic-empty-label", Decision: "", Source: "hook"},
-	} {
-		if err := database.LogEvent(&rec); err != nil {
-			t.Fatal(err)
-		}
-	}
-	report, err := buildReplayEventsReport(database, policy.NewEvaluator(nil), nil, 0, 0, config.ProfileDefaults(config.ProfileStrict))
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
+	report := mustBuildSyntheticReplayReport(t, database, config.ProfileStrict)
 	if report.Total != 8 || report.ClassifiedEvents != 5 || report.ComparableEvents != 2 || report.ComparableExcludedEvents != 6 || report.ComparableUniqueKeys != 1 || report.ComparableCurrentApprovalEvents != 2 || report.ComparableNewApprovalPromptKeys != 1 || report.NonShellEvents != 1 ||
 		report.ComparableHistoricalApprovalEvents != 0 || report.ComparableHistoricalApprovalKeys != 0 || report.ComparableCurrentApprovalKeys != 1 {
 		t.Fatalf("unexpected replay denominator: %+v", report)
@@ -236,4 +211,22 @@ func TestReplayComparableDenominatorExcludesMissingCommandsAndInvalidDecisions(t
 	if fields["unreplayable_events"] != float64(2) || fields["unrecognized_historical_decision_events"] != float64(3) {
 		t.Fatalf("missing exclusion counters: %s", payload)
 	}
+}
+
+func logSyntheticReplayEvents(t *testing.T, database *db.DB, records []db.EventRecord) {
+	t.Helper()
+	for _, rec := range records {
+		if err := database.LogEvent(&rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func mustBuildSyntheticReplayReport(t *testing.T, database *db.DB, profile string) *replayEventsReport {
+	t.Helper()
+	report, err := buildReplayEventsReport(database, policy.NewEvaluator(nil), nil, 0, 0, config.ProfileDefaults(profile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return report
 }
