@@ -23,8 +23,9 @@ for os in darwin linux; do
 done
 
 expect_failure() {
-    if bash "$script" "$1" "$2" >"$tmp/invalid.rb" 2>"$tmp/error.log"; then
-        echo "accepted invalid input: $1 ($2)" >&2
+    local tag="$1" bad_manifest="$2"
+    if bash "$script" "$tag" "$bad_manifest" >"$tmp/invalid.rb" 2>"$tmp/error.log"; then
+        echo "accepted invalid input: $tag ($bad_manifest)" >&2
         exit 1
     fi
     [[ ! -s "$tmp/invalid.rb" ]]
