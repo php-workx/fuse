@@ -137,3 +137,43 @@ When Fuse is enabled, every mediated tool/command requires valid configuration a
 A genuinely absent policy with neither an LKG nor a prior refresh marker uses built-in rules. If both files disappear but `policy.yaml.lkg.lock` remains, the prior-policy evidence causes an integrity failure rather than a silent reset. A valid primary policy refreshes `policy.yaml.lkg` atomically when `policy_lkg.enabled` (default `true`) is set. A missing, unreadable or invalid primary with a fresh, checksum-valid LKG uses that LKG and reports a warning. The fallback's maximum age is `policy_lkg.max_age_days` (default `7`, permitted range `1`–`365`). An expired, malformed, missing or disabled fallback does not authorize requests. Write a valid `rules: []` or `{}` primary policy to intentionally remove custom restrictions; do not simply delete the primary while a restrictive LKG exists. To reset configuration, use a valid empty mapping (`{}`), not malformed or null YAML. Unrecognized configuration/policy fields and multiple YAML documents are rejected, so update old or misspelled keys rather than assuming they are enforced.
 
 LKG checks detect corruption and invalid policy contents, not a local account able to modify both the policy and its checksum. Refreshes lock `policy.yaml.lkg.lock` across Fuse processes and recheck the current primary bytes before replacing the LKG; a delayed reader cannot overwrite an already refreshed newer policy. If LKG refresh fails or the lock is busy, the valid primary still applies and Fuse reports a warning; the previous LKG is not deliberately truncated. A non-directory or unreadable mode-state path is not treated as an explicit disable. Invalid optional judge settings (mode, provider, thresholds, timeout, trigger decisions and rate) are rejected instead of silently selecting fallback behavior; documented empty/zero defaults remain supported. Runtime checks are request-scoped; the external hook's post-return execution boundary remains unchanged.
+
+## Analysis coverage and mandatory decisions
+
+Analysis status is independent of the four decision tiers. `complete` means the
+supported rule and structure analysis completed, not proof of arbitrary code
+safety. `unknown_simple` is an unmatched literal command with no observed
+incomplete path. `incomplete` means part of the executable or input could not
+be analyzed: the minimum decision is APPROVAL, or BLOCKED when a mandatory
+block matches. Nested results retain the least complete status and strongest
+mandatory decision. In enabled mode neither a permissive policy nor a judge
+can lower that floor. Explicit global disabled/dry-run modes remain
+non-enforcing as documented above.
+
+Stable evidence IDs contain no source text:
+
+| Code | Meaning |
+| --- | --- |
+| `known_safe`, `known_risk` | Recognized command or risk heuristic |
+| `user_policy`, `builtin_rule` | Matching user or bundled rule |
+| `hardcoded_block` | Mandatory blocked rule |
+| `unknown_command` | Unmatched literal fallback |
+| `dynamic_executable` | Unresolved or empty executable word |
+| `parse_error`, `wrapper_incomplete`, `inline_incomplete` | Parse or nested extraction incomplete |
+| `analysis_budget_exhausted` | Input or extraction limit reached |
+| `inspection_missing`, `inspection_unavailable`, `inspection_truncated`, `inspection_unsupported` | Referenced file could not be fully inspected |
+| `file_inspected` | Supported file scan completed |
+| `binary_identity_unverified` | Executable identity verification failed |
+
+Unverified requests requiring approval are limited to one use and bound to the
+exact request, resolved working directory, source and session when available. A hook
+cannot bind a scoped grant if its cwd is relative or unresolved. Scoped requests
+cannot reuse an ordinary cached approval. An MCP proxy without a stable downstream
+request identity denies incomplete analysis rather than forwarding under a broad
+grant. This does not claim that arbitrary dynamic targets, interpreter input or
+shell dialects are fully analyzed. In this incremental evidence model, some executable
+globs, brace expansions, and opaque `eval` or interpreter bodies may still be
+reported as unknown or analyzed by existing risk heuristics. Role-sensitive
+analysis and stronger general approval context are separate work. Existing ordinary approval records retain
+the legacy scope and lifecycle; their integrity and one-use lifecycle are not
+covered by this scoped-grant change.

@@ -3,12 +3,15 @@ package tui
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/php-workx/fuse/internal/approve"
 	"github.com/php-workx/fuse/internal/config"
+	"github.com/php-workx/fuse/internal/core"
 	"github.com/php-workx/fuse/internal/db"
 )
 
@@ -573,5 +576,40 @@ func TestParseTime_Empty(t *testing.T) {
 	// Should fall back to time.Now().
 	if time.Since(got) > time.Minute {
 		t.Errorf("empty should return ~now, got %v", got)
+	}
+}
+
+func TestApprovalsView_ScopedRequestOnlyOffersOnce(t *testing.T) {
+	t.Setenv("FUSE_HOME", t.TempDir())
+	database, err := db.OpenDB(filepath.Join(t.TempDir(), "approvals.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	secret := []byte("01234567890123456789012345678901")
+	key := core.ScopedApprovalKey("old", "fixture", "workspace", "hook", "session")
+	req := db.PendingRequest{ID: "fixture", DecisionKey: key, Command: "fixture", Source: "hook", SessionID: "session"}
+	if err := database.InsertPendingRequest(req); err != nil {
+		t.Fatal(err)
+	}
+	m := NewApprovalsModel(database, secret)
+	m.focus = focusPending
+	m.SetPending([]db.PendingRequest{req})
+	m, cmd := m.Update(makeKeyMsg('a'))
+	if m.scopeSelect || cmd == nil {
+		t.Fatal("unverified requests must skip scope picker and approve only once")
+	}
+	result, ok := cmd().(approveResultMsg)
+	if !ok || result.err != nil {
+		t.Fatalf("approval command failed: %+v", result)
+	}
+	mgr, err := approve.NewManager(database, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []core.Decision{core.DecisionApproval, ""} {
+		if got, err := mgr.ConsumeApproval(key, "session"); got != want || err != nil {
+			t.Fatalf("consume %q %v want %q", got, err, want)
+		}
 	}
 }

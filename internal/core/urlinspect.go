@@ -499,6 +499,10 @@ func inspectURLsInArgs(args map[string]interface{}, p *URLPolicy) (Decision, str
 		return "", ""
 	}
 	values, _ := flattenStringValues(args)
+	return inspectURLValues(values, p)
+}
+
+func inspectURLValues(values []string, p *URLPolicy) (Decision, string) {
 	bestDecision := Decision("")
 	bestReason := ""
 

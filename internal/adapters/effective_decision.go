@@ -26,7 +26,15 @@ func EffectiveDecision(result *core.ClassifyResult, verdict *judge.Verdict, cfg 
 	if result == nil {
 		return ""
 	}
-	decision := result.Decision
+	decision := core.MaxDecision(result.Decision, result.AnalysisFloor())
+	if result.Evidence.Status == core.AnalysisUnknownSimple && cfg != nil {
+		switch cfg.UnknownCommandPolicy {
+		case "approve":
+			decision = core.MaxDecision(decision, core.DecisionApproval)
+		case "log":
+			decision = core.MaxDecision(decision, core.DecisionCaution)
+		}
+	}
 	if decision != core.DecisionCaution {
 		return decision
 	}

@@ -67,6 +67,10 @@ profile: %s
 # approve: ask for confirmation
 # caution_fallback: log
 
+# Unmatched literal shell commands (strict defaults to approve; others allow).
+# unknown_command_policy: allow
+# Options: allow, log, approve. Incomplete execution always requires approval.
+
 # Last-known-good policy fallback (valid primary is always preferred)
 # policy_lkg:
 #   enabled: true

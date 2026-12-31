@@ -268,7 +268,7 @@ func applyDowngradeGuards(verdict *Verdict, result *core.ClassifyResult, promptC
 	// Guard 1: Fail-closed results are never downgradeable.
 	// These APPROVALs mean "I can't analyze this" — the judge
 	// shouldn't override them regardless of confidence.
-	if result.FailClosed {
+	if result.FailClosed || judgeSev < core.DecisionSeverity(result.Evidence.Floor()) {
 		verdict.Applied = false
 		verdict.Reasoning += " (downgrade blocked: fail-closed classification)"
 		return

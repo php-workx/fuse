@@ -12,6 +12,7 @@ import (
 
 	"github.com/php-workx/fuse/internal/approve"
 	"github.com/php-workx/fuse/internal/config"
+	"github.com/php-workx/fuse/internal/core"
 	"github.com/php-workx/fuse/internal/db"
 )
 
@@ -173,6 +174,9 @@ func (m ApprovalsModel) handleActionKey(k tea.Key) (ApprovalsModel, tea.Cmd) {
 	switch {
 	case k.Code == 'a':
 		if m.focus == focusPending && len(m.pending) > 0 {
+			if m.pendingIdx >= 0 && m.pendingIdx < len(m.pending) && core.IsScopedApprovalKey(m.pending[m.pendingIdx].DecisionKey) {
+				return m, m.approveCmd("once")
+			}
 			m.scopeSelect = true
 			return m, nil
 		}

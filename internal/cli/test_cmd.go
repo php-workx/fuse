@@ -77,6 +77,13 @@ func runTestClassify(command string) error {
 	fmt.Printf("  Command:    %s\n", command)
 	fmt.Printf(fmtDecision, result.Decision)
 	fmt.Printf(fmtReason, result.Reason)
+	fmt.Printf("  Analysis:   %s\n", result.Evidence.Status)
+	if len(result.Evidence.Codes) > 0 {
+		fmt.Printf("  Evidence:   %s\n", strings.Join(result.Evidence.Codes, ", "))
+	}
+	if result.Evidence.Floor() != core.DecisionSafe {
+		fmt.Printf("  Minimum:    %s\n", result.Evidence.Floor())
+	}
 	if result.RuleID != "" {
 		fmt.Printf("  Rule ID:    %s\n", result.RuleID)
 	}

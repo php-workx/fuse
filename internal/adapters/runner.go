@@ -160,7 +160,7 @@ func (rc *runContext) handleApprovalCommand() (int, error) {
 	}
 
 	decision, promptErr := mgr.RequestApproval(context.Background(), approve.ApprovalRequest{
-		DecisionKey: rc.result.DecisionKey,
+		DecisionKey: rc.result.ApprovalDecisionKey(),
 		Command:     rc.command,
 		Reason:      rc.result.Reason,
 		Source:      "run",
@@ -197,6 +197,10 @@ func ExecuteCommand(command, cwd string, timeout time.Duration) (exitCode int, e
 		return 1, err
 	}
 	cfg, evaluator := snapshot.Config, snapshot.Evaluator
+	cwd, cwdErr := resolveExecutionCwd(cwd)
+	if cwdErr != nil {
+		return 1, cwdErr
+	}
 
 	// Classify the command.
 	req := core.ShellRequest{

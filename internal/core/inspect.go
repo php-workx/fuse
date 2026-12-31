@@ -23,6 +23,7 @@ type FileInspection struct {
 	Size      int64
 	Truncated bool
 	Hash      string // SHA-256 hex
+	Evidence  AnalysisEvidence
 	Signals   []inspect.Signal
 	Decision  Decision
 	Reason    string
@@ -140,10 +141,12 @@ func dispatchScannerAndInfer(result *FileInspection, resolved string, content []
 	case ".rb", ".pl", ".go":
 		result.Decision = DecisionCaution
 		result.Reason = "unsupported file type"
+		result.Evidence = incompleteEvidence(EvidenceInspectionUnsupported)
 		return result, nil
 	default:
 		result.Decision = DecisionCaution
 		result.Reason = "unknown file type, no scanner available"
+		result.Evidence = incompleteEvidence(EvidenceInspectionUnsupported)
 		return result, nil
 	}
 

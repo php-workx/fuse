@@ -136,7 +136,7 @@ const maxRecursionDepth = 3
 
 // classificationNormalizeRecursive unwraps commands while honoring the recursion bound.
 func classificationNormalizeRecursive(subCommand string, depth int) ClassifiedCommand {
-	result := ClassifiedCommand{}
+	result := ClassifiedCommand{Evidence: executableEvidence(subCommand)}
 
 	tokens, unbalancedQuotes := tokenizeQuoteAware(subCommand)
 	if len(tokens) == 0 {
@@ -162,7 +162,7 @@ func classificationNormalizeRecursive(subCommand string, depth int) ClassifiedCo
 	}
 
 	// Extract basename from first token if it contains path separators.
-	firstToken := tokens[i]
+	firstToken := normalizedExecutionToken(tokens, i, &result)
 	if shouldExtractBasenameToken(firstToken) {
 		normalizedToken := strings.ReplaceAll(firstToken, `\`, "/")
 		firstToken = filepath.Base(normalizedToken)

@@ -77,6 +77,12 @@ type approvalResult struct {
 //  3. Run TTY prompt and DB poll in parallel — first to resolve wins
 //  4. Clean up pending request on resolution, retain it on timeout for a retry
 func (m *Manager) RequestApproval(ctx context.Context, req ApprovalRequest) (core.Decision, error) {
+	if req.DecisionKey == "" {
+		return core.DecisionBlocked, fmt.Errorf("approval requires a verified request context")
+	}
+	if core.IsScopedApprovalKey(req.DecisionKey) && ctx.Err() != nil {
+		return core.DecisionBlocked, fmt.Errorf("approval request canceled: %w", ctx.Err())
+	}
 	// Step 1: Check for an existing valid approval.
 	existing, err := m.ConsumeApproval(req.DecisionKey, req.SessionID)
 	if err != nil {
@@ -138,7 +144,7 @@ func (m *Manager) insertPendingRequest(req ApprovalRequest) string {
 		ID:          pendingID,
 		DecisionKey: req.DecisionKey,
 		Command:     db.ScrubCredentials(req.Command),
-		Reason:      req.Reason,
+		Reason:      approvalReason(req),
 		Source:      source,
 		SessionID:   req.SessionID,
 	}); insertErr != nil {
@@ -164,7 +170,7 @@ func sendApprovalResult(ctx context.Context, ch chan<- approvalResult, result ap
 // runTTYPrompt runs the interactive TTY approval prompt in a goroutine.
 func (m *Manager) runTTYPrompt(ctx context.Context, req ApprovalRequest, ch chan<- approvalResult, workers *sync.WaitGroup) {
 	defer workers.Done()
-	approved, scope, promptErr := PromptUser(ctx, req.Command, req.Reason, req.HookMode, req.NonInteractive)
+	approved, scope, promptErr := promptUser(ctx, req.Command, req.Reason, req.HookMode, req.NonInteractive, core.IsScopedApprovalKey(req.DecisionKey))
 	if promptErr != nil {
 		sendApprovalResult(ctx, ch, approvalResult{err: promptErr})
 		return
@@ -283,6 +289,11 @@ resolved:
 
 	// If approved via TTY prompt, store the approval.
 	if !r.fromPoll && r.decision == core.DecisionApproval {
+		// A restricted TTY grant authorizes this invocation only. Storing even a
+		// once record here would let a second invocation consume it.
+		if core.IsScopedApprovalKey(req.DecisionKey) {
+			return r.decision, nil
+		}
 		if storeErr := m.CreateApproval(req.DecisionKey, string(core.DecisionApproval), r.scope, req.SessionID); storeErr != nil {
 			return core.DecisionBlocked, fmt.Errorf("store approval: %w", storeErr)
 		}
@@ -293,6 +304,9 @@ resolved:
 
 // CreateApproval stores a new signed approval record.
 func (m *Manager) CreateApproval(decisionKey, decision, scope, sessionID string) error {
+	if core.IsScopedApprovalKey(decisionKey) && scope != "once" {
+		return fmt.Errorf("unverified analysis can only be approved once")
+	}
 	id := uuid.New().String()
 	mac := SignApproval(m.secret, id, decisionKey)
 	expiresAt := scopeExpiry(scope)
@@ -310,6 +324,9 @@ func (m *Manager) ConsumeApproval(decisionKey, sessionID string) (core.Decision,
 	if approval == nil {
 		return "", nil
 	}
+	if core.IsScopedApprovalKey(decisionKey) && approval.Scope != "once" {
+		return "", fmt.Errorf("reusable approval for unverified analysis is invalid")
+	}
 
 	// Verify HMAC integrity before trusting the record.
 	if !VerifyApproval(m.secret, approval.ID, approval.DecisionKey, approval.HMAC) {
@@ -326,4 +343,11 @@ func (m *Manager) ConsumeApproval(decisionKey, sessionID string) (core.Decision,
 	default:
 		return "", fmt.Errorf("unknown approval decision: %s", approval.Decision)
 	}
+}
+
+func approvalReason(req ApprovalRequest) string {
+	if core.IsScopedApprovalKey(req.DecisionKey) {
+		return req.Reason + " (approval once only for this exact context)"
+	}
+	return req.Reason
 }

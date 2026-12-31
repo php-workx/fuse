@@ -323,15 +323,22 @@ func gitCommandWithoutGlobalOptions(tokens []string, i int) (string, bool) {
 func appendInnerCommand(result *ClassifiedCommand, innerCmd string, depth int, propagateFailure bool) {
 	result.Inner = append(result.Inner, innerCmd)
 	if depth >= maxRecursionDepth {
+		result.Evidence.Merge(incompleteEvidence(EvidenceBudgetExhausted))
 		return
 	}
 	parts := []string{innerCmd}
-	if split, err := SplitCompoundCommand(innerCmd); err == nil && len(split) > 1 {
+	if split, err := SplitCompoundCommand(innerCmd); err != nil {
+		result.Evidence.Merge(incompleteEvidence(EvidenceParseError))
+	} else if len(split) > 1 {
 		parts = split
 		result.Inner = append(result.Inner, split...)
 	}
 	for _, part := range parts {
 		inner := classificationNormalizeRecursive(part, depth+1)
+		result.Evidence.Merge(inner.Evidence)
+		if inner.ExtractionFailed {
+			result.Evidence.Merge(incompleteEvidence(EvidenceWrapperIncomplete))
+		}
 		// Inner commands are classified as written, so also add the normalized
 		// form (wrappers stripped, quotes removed) that a top-level command
 		// would be classified as: nice git push -> git push, eval "rm -rf ~" ->
