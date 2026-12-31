@@ -55,6 +55,7 @@ type fuseHookEntry struct {
 	Command       string `json:"command"`
 	Timeout       int    `json:"timeout"`
 	StatusMessage string `json:"statusMessage,omitempty"`
+	OnFailure     string `json:"onFailure,omitempty"`
 }
 
 // fuseMatcherEntry is a PreToolUse matcher entry.
@@ -178,6 +179,7 @@ func installClaudeWithProfile(secure bool, profile string) error {
 	fmt.Printf("fuse hook installed in %s\n", settingsPath)
 	printHookBinaryInfo()
 	fmt.Println("Claude Code will now use fuse for command safety checks.")
+	fmt.Println("Host failure blocking requires Claude Code v2.1.295 or newer; verify your host version.")
 	return nil
 }
 
@@ -212,7 +214,7 @@ func mergeFuseHookMatchers(settings map[string]interface{}, matchers []string) {
 		wantedMatchers = append(wantedMatchers, fuseMatcherEntry{
 			Matcher: matcher,
 			Hooks: []fuseHookEntry{
-				{Type: "command", Command: fuseHookCommand, Timeout: 300},
+				{Type: "command", Command: fuseHookCommand, Timeout: 300, OnFailure: "block"},
 			},
 		})
 	}
@@ -251,7 +253,7 @@ func ensureFuseHookInEntry(entry map[string]interface{}) map[string]interface{} 
 	hooksRaw, ok := entry["hooks"]
 	if !ok {
 		entry["hooks"] = fuseHooksToInterface([]fuseHookEntry{
-			{Type: "command", Command: fuseHookCommand, Timeout: 300},
+			{Type: "command", Command: fuseHookCommand, Timeout: 300, OnFailure: "block"},
 		})
 		return entry
 	}
@@ -259,7 +261,7 @@ func ensureFuseHookInEntry(entry map[string]interface{}) map[string]interface{} 
 	hooks, ok := hooksRaw.([]interface{})
 	if !ok {
 		entry["hooks"] = fuseHooksToInterface([]fuseHookEntry{
-			{Type: "command", Command: fuseHookCommand, Timeout: 300},
+			{Type: "command", Command: fuseHookCommand, Timeout: 300, OnFailure: "block"},
 		})
 		return entry
 	}
@@ -272,17 +274,20 @@ func ensureFuseHookInEntry(entry map[string]interface{}) map[string]interface{} 
 		}
 		cmd, _ := hMap["command"].(string)
 		if cmd == fuseHookCommand {
-			// Already present — update timeout.
+			// Repair failure behavior of the Fuse-owned hook.
 			hMap["timeout"] = float64(300)
+			hMap["onFailure"] = "block"
+			delete(hMap, "async")
 			return entry
 		}
 	}
 
 	// Not present, add it.
 	fuseHook := map[string]interface{}{
-		"type":    "command",
-		"command": fuseHookCommand,
-		"timeout": float64(300),
+		"type":      "command",
+		"command":   fuseHookCommand,
+		"timeout":   float64(300),
+		"onFailure": "block",
 	}
 	hooks = append(hooks, fuseHook)
 	entry["hooks"] = hooks
@@ -298,6 +303,9 @@ func fuseHooksToInterface(hooks []fuseHookEntry) []interface{} {
 			"type":    h.Type,
 			"command": h.Command,
 			"timeout": float64(h.Timeout),
+		}
+		if h.OnFailure != "" {
+			entry["onFailure"] = h.OnFailure
 		}
 		if h.StatusMessage != "" {
 			entry["statusMessage"] = h.StatusMessage

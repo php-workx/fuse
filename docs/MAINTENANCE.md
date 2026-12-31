@@ -10,6 +10,13 @@ uses native Bash hooks on supported versions/platforms, otherwise the
 Fuse cannot intercept an operation that the host never sends to a registered
 hook or proxy. A host's code-mode or alternate shell does not imply interception.
 
+Claude registrations request synchronous host failure blocking (`onFailure: block`).
+Claude Code supports this command-hook setting starting at v2.1.295. Upgrade
+the host before relying on it, reinstall Fuse to refresh legacy registrations,
+and verify on a disposable workspace. Doctor reports configuration only; it
+does not execute the host or certify Code Mode. Older hosts may not enforce
+this setting. See the [official hooks reference](https://code.claude.com/docs/en/hooks).
+
 Use `fuse doctor` and `fuse doctor --security` to check registration, the actual
 hook executable on PATH and mediation posture. Do not execute an untrusted
 PATH binary to learn its version. When the doctor reports a stale or unknown

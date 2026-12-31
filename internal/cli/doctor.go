@@ -472,10 +472,16 @@ func checkClaudeSettings() checkResult {
 	}
 
 	if hasFuseHook(settings) {
+		if !claudeFailureBlockingConfigured(settings) {
+			return checkResult{
+				name: checkNameClaudeCodeHook, status: "WARN",
+				detail: "host failure blocking missing or asynchronous; requires Claude Code >=2.1.295 and fuse install claude",
+			}
+		}
 		return checkResult{
 			name:   checkNameClaudeCodeHook,
 			status: "PASS",
-			detail: "fuse hook found in PreToolUse; " + installedFuseMatcherSummary(settings),
+			detail: "fuse hook found in PreToolUse; host failure blocking configured (Claude Code >=2.1.295; live unverified); " + installedFuseMatcherSummary(settings),
 		}
 	}
 
@@ -581,6 +587,26 @@ func checkClaudeSecurityPosture() checkResult {
 		status: "PASS",
 		detail: "secure Claude settings present",
 	}
+}
+
+// Check the settings only; this does not establish support in the installed host.
+func claudeFailureBlockingConfigured(settings map[string]interface{}) bool {
+	hooksObj, _ := settings["hooks"].(map[string]interface{})
+	preToolUse, _ := hooksObj["PreToolUse"].([]interface{})
+	for _, raw := range preToolUse {
+		entry, _ := raw.(map[string]interface{})
+		hooks, _ := entry["hooks"].([]interface{})
+		for _, rawHook := range hooks {
+			hook, _ := rawHook.(map[string]interface{})
+			if hook["command"] != fuseHookCommand {
+				continue
+			}
+			if hook["onFailure"] != "block" || (hook["async"] != nil && hook["async"] != false) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // hasFuseHook checks if the settings map contains a fuse hook entry.

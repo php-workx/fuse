@@ -188,6 +188,10 @@ fuse install claude           # basic hook (Bash + MCP)
 fuse install claude --secure  # + file tool path checks + recommended Claude settings
 ```
 
+Claude Code v2.1.295 or newer is required for host-level fail-closed hook
+failure handling. `fuse doctor` checks the local registration; it does not
+certify live host behavior. See [maintenance verification](docs/MAINTENANCE.md).
+
 ### Codex CLI
 
 ```bash
