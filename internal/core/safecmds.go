@@ -1434,15 +1434,33 @@ func allTargetsUseTempVar(targets []string, tempVars map[string]bool) bool {
 }
 
 func targetUsesTempVar(target string, tempVars map[string]bool) bool {
-	target = strings.Trim(target, `"'`)
+	if strings.HasPrefix(target, "'") {
+		return false
+	}
+	target = strings.Trim(target, `"`)
 	for name := range tempVars {
-		if target == "$"+name || target == "${"+name+"}" ||
-			strings.HasPrefix(target, "$"+name+"/") ||
-			strings.HasPrefix(target, "${"+name+"}/") {
-			return true
+		for _, prefix := range []string{"$" + name, "${" + name + "}"} {
+			if target == prefix {
+				return true
+			}
+			if suffix, ok := strings.CutPrefix(target, prefix+"/"); ok && plainTempDescendant(suffix) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func plainTempDescendant(suffix string) bool {
+	if suffix == "" || strings.ContainsAny(suffix, "$`*?[{~\\") {
+		return false
+	}
+	for _, segment := range strings.Split(suffix, "/") {
+		if segment == ".." || segment == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func isShellIdentifier(value string) bool {

@@ -285,7 +285,11 @@ func (rc *runContext) handleDecision() (int, error) {
 }
 
 func reverifyDecisionKey(req core.ShellRequest, evaluator core.PolicyEvaluator, expected string) error {
-	result, err := core.Classify(req, evaluator)
+	return reverifyDecisionKeyContext(context.Background(), req, evaluator, expected)
+}
+
+func reverifyDecisionKeyContext(ctx context.Context, req core.ShellRequest, evaluator core.PolicyEvaluator, expected string) error {
+	result, err := core.ClassifyContext(ctx, req, evaluator)
 	if err != nil {
 		return fmt.Errorf("reverify classification: %w", err)
 	}

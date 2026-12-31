@@ -305,15 +305,9 @@ func executeCodexShellCommand(ctx context.Context, command, cwd, sessionID strin
 		return "", "", 1, cwdErr
 	}
 
-	req := core.ShellRequest{
-		RawCommand: command,
-		Cwd:        cwd,
-		Source:     "codex",
-		SessionID:  sessionID,
-		URLPolicy:  snapshot.URLs,
-	}
+	req := core.ShellRequest{RawCommand: command, Cwd: cwd, Source: "codex", SessionID: sessionID, URLPolicy: snapshot.URLs}
 
-	result, err := core.Classify(req, evaluator)
+	result, err := core.ClassifyContext(ctx, req, evaluator)
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -375,7 +369,7 @@ func executeCodexShellCommand(ctx context.Context, command, cwd, sessionID strin
 	}
 
 	if !dryRun {
-		if verifyErr := reverifyDecisionKey(req, evaluator, result.DecisionKey); verifyErr != nil {
+		if verifyErr := reverifyDecisionKeyContext(ctx, req, evaluator, result.DecisionKey); verifyErr != nil {
 			return "", "", 0, verifyErr
 		}
 	}

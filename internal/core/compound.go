@@ -288,7 +288,13 @@ func ContainsCwdChange(subCommands []string) bool {
 	for _, cmd := range subCommands {
 		trimmed := strings.TrimSpace(cmd)
 		// Extract the first word (the command name).
-		first := firstWord(trimmed)
+		tokens, _ := tokenizeQuoteAware(trimmed)
+		var normalized ClassifiedCommand
+		i := stripWrappers(tokens, 0, &normalized)
+		if i >= len(tokens) {
+			continue
+		}
+		first := tokens[i]
 
 		// Case-insensitive match for cwd-changing commands across all shells.
 		lower := strings.ToLower(first)
@@ -299,13 +305,4 @@ func ContainsCwdChange(subCommands []string) bool {
 		}
 	}
 	return false
-}
-
-// firstWord returns the first whitespace-delimited token from s.
-func firstWord(s string) string {
-	fields := strings.Fields(s)
-	if len(fields) == 0 {
-		return ""
-	}
-	return fields[0]
 }

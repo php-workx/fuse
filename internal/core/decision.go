@@ -63,12 +63,20 @@ type ShellRequest struct {
 
 // ClassifiedCommand holds the result of classification normalization.
 type ClassifiedCommand struct {
+	budget                 *analysisRun
 	Outer                  string
 	Inner                  []string
 	EscalateClassification bool
 	ExtractionFailed       bool
+	ForeignContext         bool // execution cwd/filesystem is not local
 	SensitiveEnvAssignment bool // true when a security-sensitive env var assignment was detected and stripped
 	Evidence               AnalysisEvidence
+}
+
+// InputDigest records an actual referenced-input inspection in traversal order.
+// An empty Digest means full-content identity was unavailable, not a hash.
+type InputDigest struct {
+	Digest string
 }
 
 // ComputeDecisionKey produces a SHA-256 hash used for approval record lookup.
