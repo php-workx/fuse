@@ -10,7 +10,8 @@ import (
 )
 
 func notShellReplay(event *db.EventRecord) bool {
-	if event.Source == "mcp-proxy" || strings.HasPrefix(event.Command, "mcp__") {
+	// TUI rows record approval responses, not new shell classifications.
+	if event.Source == "tui" || event.Source == "mcp-proxy" || strings.HasPrefix(event.Command, "mcp__") {
 		return true
 	}
 	if event.Source != "hook" {
@@ -131,4 +132,15 @@ func recordDecisionMatrix(report *replayEventsReport, oldDecision string, decisi
 		report.DecisionMatrix[oldDecision] = make(map[string]int)
 	}
 	report.DecisionMatrix[oldDecision][newDecision]++
+}
+
+func recordHistoricalReplayMetadata(report *replayEventsReport, event *db.EventRecord) string {
+	oldDecision := recordHistoricalDecision(report, event.Decision)
+	report.HistoricalAnalysisByStatus[event.AnalysisStatus]++
+	report.HistoricalPolicyByState[event.PolicyState]++
+	return oldDecision
+}
+
+func replaySourceAgent(event *db.EventRecord) string {
+	return exportLabel(event.Source, "hook", "run", "codex-shell", "mcp-proxy", "shell") + "/" + exportLabel(event.Agent, "claude", "codex", "manual")
 }

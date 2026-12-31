@@ -95,6 +95,7 @@ func BuildChildEnv(environ []string) []string {
 
 // runContext bundles parameters shared across ExecuteCommand helper functions.
 type runContext struct {
+	policyState        string
 	command            string
 	cwd                string
 	result             *core.ClassifyResult
@@ -123,6 +124,7 @@ func (rc *runContext) logWithVerdict(outcome string) {
 		rc.cwd,
 		outcome,
 	)
+	event.EventAnalysis = db.NewEventAnalysis(rc.result, rc.policyState, rc.effectiveDecision)
 	applyVerdict(event, rc.verdict)
 	logEvent(rc.database, event)
 }
@@ -230,6 +232,7 @@ func ExecuteCommand(command, cwd string, timeout time.Duration) (exitCode int, e
 	}
 
 	rc := &runContext{
+		policyState:        string(snapshot.Policy.State),
 		command:            command,
 		cwd:                cwd,
 		result:             result,

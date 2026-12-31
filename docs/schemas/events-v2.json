@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fuse events diagnostic export v2",
+  "type": "object",
+  "required": ["schema_version", "events"],
+  "properties": {
+    "schema_version": {"const": 2},
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "timestamp", "decision", "analysis_status", "policy_state", "profile", "source", "agent"],
+        "properties": {
+          "id": {"type": "integer"},
+          "timestamp": {"type": "string"},
+          "decision": {"$ref": "#/$defs/decision"},
+          "structural_decision": {"$ref": "#/$defs/decision"},
+          "effective_decision": {"$ref": "#/$defs/decision"},
+          "minimum_decision": {"$ref": "#/$defs/decision"},
+          "analysis_status": {"enum": ["complete", "incomplete", "unknown_simple", "unknown"]},
+          "analysis_reason_codes": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+          "policy_state": {"enum": ["default", "primary", "last_known_good", "invalid", "unknown"]},
+          "analysis_subcommands": {"type": "integer", "minimum": 0},
+          "analysis_inputs": {"type": "integer", "minimum": 0},
+          "profile": {"enum": ["relaxed", "balanced", "strict", "custom", "unknown"]},
+          "source": {"enum": ["hook", "run", "codex-shell", "mcp-proxy", "shell", "unknown"]},
+          "agent": {"enum": ["claude", "codex", "manual", "unknown"]}
+        }
+      }
+    }
+  },
+  "$defs": {"decision": {"enum": ["SAFE", "CAUTION", "APPROVAL", "BLOCKED", "unknown"]}}
+}

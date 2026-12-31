@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fuse aggregate stats or replay diagnostic v2",
+  "type": "object",
+  "required": ["schema_version", "report"],
+  "properties": {
+    "schema_version": {"const": 2},
+    "report": {
+      "type": "object",
+      "required": ["total"],
+      "properties": {
+        "total": {"type": "integer", "minimum": 0},
+        "by_workspace": {"type": "null"},
+        "remaining_clusters": {"type": "null"},
+        "replay_drift_clusters": {"type": "null"},
+        "replay_artifact_clusters": {"type": "null"},
+        "classification_error_count": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}
