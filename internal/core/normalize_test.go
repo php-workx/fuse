@@ -540,7 +540,7 @@ func TestClassificationNormalize_IndirectWrapperExtraction(t *testing.T) {
 		{
 			name:      "find exec shell",
 			sub:       `find . -name '*.tmp' -exec sh -c 'rm -rf /' \;`,
-			wantOuter: `find . -name *.tmp -exec sh -c rm -rf / ;`,
+			wantOuter: `find . -name '*.tmp' -exec sh -c 'rm -rf /' ;`,
 			wantInner: []string{"rm -rf /"},
 		},
 		{

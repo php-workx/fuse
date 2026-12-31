@@ -196,9 +196,10 @@ var HardcodedBlocked = []HardcodedRule{
 	{
 		// Block redirects to raw devices like /dev/sda, /dev/vda, /dev/disk0.
 		// Exclude /dev/null, /dev/stderr, /dev/stdout, /dev/fd (safe standard redirects).
-		Pattern:   regexp.MustCompile(`>\s*/dev/[a-z]`),
-		Reason:    "Redirect to raw device",
-		Predicate: hasUnsafeDevRedirect,
+		Pattern:           regexp.MustCompile(`>\s*/dev/[a-z]`),
+		Reason:            "Redirect to raw device",
+		Predicate:         hasUnsafeDevRedirect,
+		OutputDestination: true,
 	},
 
 	// Fork bomb
@@ -227,12 +228,14 @@ var HardcodedBlocked = []HardcodedRule{
 
 	// Prevent agent from modifying fuse config/policy files
 	{
-		Pattern: regexp.MustCompile(`(>|>>|tee|cp|mv|sed\s+-i|cat\s+.*>)\s*.*[~/.]fuse[/\\]config[/\\]`),
-		Reason:  "Cannot modify fuse configuration through mediated path",
+		Pattern:           regexp.MustCompile(`(>|>>|tee|cp|mv|sed\s+-i|cat\s+.*>)\s*.*[~/.]fuse[/\\]config[/\\]`),
+		Reason:            "Cannot modify fuse configuration through mediated path",
+		OutputDestination: true,
 	},
 	{
-		Pattern: regexp.MustCompile(`(>|>>|tee|cp|mv|sed\s+-i|cat\s+.*>)\s*.*\.claude[/\\]settings\.json`),
-		Reason:  "Cannot modify Claude Code hooks through mediated path",
+		Pattern:           regexp.MustCompile(`(>|>>|tee|cp|mv|sed\s+-i|cat\s+.*>)\s*.*\.claude[/\\]settings\.json`),
+		Reason:            "Cannot modify Claude Code hooks through mediated path",
+		OutputDestination: true,
 	},
 	{
 		Pattern: regexp.MustCompile(`\brm\s+.*[~/.]fuse[/\\]`),
@@ -333,12 +336,14 @@ var HardcodedBlocked = []HardcodedRule{
 	// Uses [/\\] to match both forward and back slashes (Windows accepts both).
 	// [/\\]? before .claude/.fuse makes the separator optional for relative paths.
 	{
-		Pattern: regexp.MustCompile(`(?i)(>|>>|tee|copy|move|Set-Content|Out-File|Add-Content|Tee-Object)\s+.*[/\\]?\.claude[/\\]settings\.json`),
-		Reason:  "Cannot modify Claude Code hooks through mediated path",
+		Pattern:           regexp.MustCompile(`(?i)(>|>>|tee|copy|move|Set-Content|Out-File|Add-Content|Tee-Object)\s+.*[/\\]?\.claude[/\\]settings\.json`),
+		Reason:            "Cannot modify Claude Code hooks through mediated path",
+		OutputDestination: true,
 	},
 	{
-		Pattern: regexp.MustCompile(`(?i)(>|>>|tee|copy|move|Set-Content|Out-File|Add-Content|Tee-Object)\s+.*[/\\]?\.fuse([/\\]|$|\s)`),
-		Reason:  "Cannot modify fuse configuration through mediated path",
+		Pattern:           regexp.MustCompile(`(?i)(>|>>|tee|copy|move|Set-Content|Out-File|Add-Content|Tee-Object)\s+.*[/\\]?\.fuse([/\\]|$|\s)`),
+		Reason:            "Cannot modify fuse configuration through mediated path",
+		OutputDestination: true,
 	},
 	{
 		Pattern: regexp.MustCompile(`(?i)\b(Remove-Item|del|rm|rd|rmdir)\b.*[/\\]?\.claude[/\\]settings\.json`),

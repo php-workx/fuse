@@ -159,11 +159,24 @@ func handleLauncher(ctx context.Context, tokens []string, i, depth int, firstTok
 		innerCmd, ok = extractLauncherCommand(tokens, i, spec)
 	case firstToken == "git":
 		innerCmd, ok = gitCommandWithoutGlobalOptions(tokens, i)
+	case firstToken == "aws" || firstToken == "gcloud" || firstToken == "az":
+		args, complete := stripCloudGlobals(firstToken, tokens[i+1:])
+		if !complete {
+			result.Evidence.Merge(incompleteEvidence(EvidenceWrapperIncomplete))
+		} else if len(args) > 0 && len(args) != len(tokens[i+1:]) {
+			innerCmd = firstToken + " " + joinLauncherArgs(args)
+			ok = true
+		}
 	}
 	if !ok {
 		return false
 	}
-	result.Outer = targetAwareArgv(append([]string{firstToken}, tokens[i+1:]...))
+	outer := append([]string{firstToken}, tokens[i+1:]...)
+	if _, cloud := cloudGlobals[firstToken]; cloud || firstToken == "git" {
+		result.Outer = joinLauncherArgs(outer)
+	} else {
+		result.Outer = targetAwareArgv(outer)
+	}
 	appendInnerCommand(ctx, result, innerCmd, depth, true)
 	if spec.escalate {
 		result.EscalateClassification = true
@@ -323,18 +336,11 @@ func joinLauncherArgs(tokens []string) string {
 // gitCommandWithoutGlobalOptions rewrites `git -C dir -c k=v push ...` to
 // `git push ...` so rules anchored on the subcommand still apply.
 func gitCommandWithoutGlobalOptions(tokens []string, i int) (string, bool) {
-	j := i + 1
-	for j < len(tokens) && strings.HasPrefix(tokens[j], "-") && tokens[j] != "--" {
-		flag := tokens[j]
-		j++
-		if gitGlobalFlagsWithValue[flag] {
-			j++
-		}
-	}
-	if j == i+1 || j >= len(tokens) {
+	options, args, ok := splitGitGlobals(tokens[i+1:])
+	if !ok || len(options) == 0 || len(args) == 0 {
 		return "", false
 	}
-	return "git " + strings.Join(tokens[j:], " "), true
+	return "git " + joinLauncherArgs(args), true
 }
 
 // appendInnerCommand records innerCmd as an inner command and, within the

@@ -269,7 +269,7 @@ func packageManagerCautionReason(fields []string) string {
 // rules from spec §6.5. If the command is not in the conditionally safe
 // table at all, it returns false (caller should fall through to other rules).
 func IsConditionallySafe(basename, fullCmd string) bool {
-	fields := strings.Fields(fullCmd)
+	fields, _ := tokenizeQuoteAware(fullCmd)
 	if checker := conditionalSafeCheckers[basename]; checker != nil {
 		return checker(fields)
 	}
@@ -282,6 +282,9 @@ func IsConditionallySafe(basename, fullCmd string) bool {
 
 var conditionalSafeCheckers = map[string]func([]string) bool{
 	"find":      isFindSafe,
+	"kill":      isProcessQuerySafe,
+	"pkill":     isProcessQuerySafe,
+	"killall":   isProcessQuerySafe,
 	"git":       isGitSafe,
 	"go":        isGoSafe,
 	"sed":       isSedSafe,
@@ -426,17 +429,18 @@ func isRegSafe(fields []string) bool {
 
 // isFindSafe: find is safe when it has no -delete, -exec rm, or -exec sh flags.
 func isFindSafe(fields []string) bool {
-	for i, f := range fields {
-		if f == "-delete" {
+	actions, complete := findActions(fields, 1)
+	if !complete {
+		return false
+	}
+	for _, action := range actions {
+		if action.kind == "-delete" || isFindOutput(action.kind) {
 			return false
 		}
-		if f == "-exec" || f == "-execdir" {
-			// Check the token after -exec for dangerous commands.
-			if i+1 < len(fields) {
-				next := fields[i+1]
-				if next == "rm" || next == "sh" || strings.HasPrefix(next, "rm ") {
-					return false
-				}
+		if isFindExec(action.kind) {
+			base := filepath.Base(fields[action.start])
+			if base == "rm" || isShellBinaryToken(base) {
+				return false
 			}
 		}
 	}
@@ -445,7 +449,7 @@ func isFindSafe(fields []string) bool {
 
 // gitGlobalFlagsWithValue lists git global flags that take a value argument.
 var gitGlobalFlagsWithValue = map[string]bool{
-	"-C": true, "-c": true, "--git-dir": true, "--work-tree": true,
+	"-C": true, "-c": true, gitDirOption: true, gitWorkTreeOption: true,
 	"--namespace": true, "--super-prefix": true, "--config-env": true,
 }
 
@@ -479,19 +483,11 @@ func isGitSafe(fields []string) bool {
 	if len(fields) < 2 {
 		return false
 	}
-
-	// Skip global flags (e.g. git -C /path status).
-	idx := 1
-	for idx < len(fields) && strings.HasPrefix(fields[idx], "-") {
-		prev := fields[idx]
-		idx++
-		if gitGlobalFlagsWithValue[prev] && idx < len(fields) {
-			idx++
-		}
-	}
-	if idx >= len(fields) {
+	_, args, ok := splitGitGlobals(fields[1:])
+	if !ok || len(args) == 0 {
 		return false
 	}
+	idx := len(fields) - len(args)
 	sub := fields[idx]
 	rest := fields[idx+1:]
 
@@ -720,125 +716,23 @@ func isAwsSafe(fields []string) bool {
 	if len(fields) < 3 {
 		return false
 	}
-
-	// Skip global flags (e.g. aws --region us-east-1 s3 ls).
-	idx := 1
-	for idx < len(fields) && strings.HasPrefix(fields[idx], "-") {
-		idx++
-		// Skip flag values.
-		if idx < len(fields) && !strings.HasPrefix(fields[idx], "-") {
-			idx++
-		}
-	}
-	if idx+1 >= len(fields) {
+	args, ok := stripCloudGlobals("aws", fields[1:])
+	if !ok || len(args) < 2 || strings.HasPrefix(args[0], "-") {
 		return false
 	}
-
-	service := fields[idx]
-	action := fields[idx+1]
-
-	// sts get-caller-identity is safe.
-	if service == "sts" && action == "get-caller-identity" {
-		return true
-	}
-
-	// s3 ls is safe.
-	if service == "s3" && action == "ls" {
-		return true
-	}
-
-	// General read-only actions.
-	if strings.HasPrefix(action, "describe-") ||
+	service, action := args[0], args[1]
+	return (service == "s3" && action == "ls") ||
+		strings.HasPrefix(action, "describe-") ||
 		strings.HasPrefix(action, "list-") ||
-		strings.HasPrefix(action, "get-") {
-		return true
-	}
-
-	return false
+		strings.HasPrefix(action, "get-")
 }
 
-// skipGcloudFlags advances past leading flags (and their non-flag arguments)
-// starting at position start, returning the index of the first positional token.
-func skipGcloudFlags(fields []string, start int) int {
-	idx := start
-	for idx < len(fields) && strings.HasPrefix(fields[idx], "-") {
-		idx++
-		if idx < len(fields) && !strings.HasPrefix(fields[idx], "-") {
-			idx++
-		}
-	}
-	return idx
-}
-
-// isGcloudSafe: gcloud is safe with describe, list, config list, info, auth list.
 func isGcloudSafe(fields []string) bool {
-	if len(fields) < 2 {
-		return false
-	}
-
-	// Find the first non-flag token after "gcloud".
-	idx := skipGcloudFlags(fields, 1)
-	if idx >= len(fields) {
-		return false
-	}
-
-	// Check for safe patterns anywhere in the remaining arguments.
-	rest := fields[idx:]
-
-	safeVerbs := map[string]bool{
-		"describe": true, "list": true, "info": true,
-	}
-
-	// "config list" is safe.
-	if len(rest) >= 2 && rest[0] == "config" && rest[1] == "list" {
-		return true
-	}
-	// "auth list" is safe.
-	if len(rest) >= 2 && rest[0] == "auth" && rest[1] == "list" {
-		return true
-	}
-
-	// Look for safe verb as the last positional token (gcloud <group> <verb>).
-	for _, tok := range rest {
-		if strings.HasPrefix(tok, "-") {
-			continue
-		}
-		if safeVerbs[tok] {
-			return true
-		}
-	}
-
-	return false
+	return isCloudReadOnly(fields, "gcloud")
 }
 
-// isAzSafe: az is safe with show, list, account show.
 func isAzSafe(fields []string) bool {
-	if len(fields) < 2 {
-		return false
-	}
-
-	rest := fields[1:]
-
-	safeVerbs := map[string]bool{
-		"show": true, "list": true,
-	}
-
-	// "account show" is safe.
-	if len(rest) >= 2 && rest[0] == "account" && rest[1] == "show" {
-		return true
-	}
-
-	// Check for safe verb in positional tokens.
-	for _, tok := range rest {
-		if strings.HasPrefix(tok, "-") {
-			continue
-		}
-		if safeVerbs[tok] {
-			return true
-		}
-	}
-
-	return false
+	return isCloudReadOnly(fields, "az")
 }
 
 // safeBuildDirs are directories that agents commonly clean and are safe to rm -rf.

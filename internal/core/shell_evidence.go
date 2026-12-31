@@ -26,6 +26,8 @@ type shellWordFact struct {
 
 type shellEvidenceBudget struct {
 	rawSource                               bool
+	gitContexts                             []gitContext
+	findOutputs                             []findOutputContext
 	nodes, extractedBytes, referencedInputs int
 	evidence                                AnalysisEvidence
 }
@@ -210,7 +212,21 @@ func (b *shellEvidenceBudget) visitCall(ctx context.Context, call *syntax.CallEx
 		return
 	}
 	facts, tokens := callWordFacts(call)
-	b.visitArgv(ctx, facts, tokens, depth)
+	var assignments []string
+	for _, assign := range call.Assigns {
+		if assign.Name == nil || (assign.Name.Value != "BASH_ENV" && assign.Name.Value != "ENV") {
+			continue
+		}
+		value := wordFact(assign.Value)
+		if assign.Value == nil {
+			value = shellWordFact{known: true}
+		}
+		if !value.known {
+			value.value = "\x00"
+		}
+		assignments = append(assignments, assign.Name.Value+"="+value.value)
+	}
+	b.visitArgv(ctx, facts, tokens, depth, assignments...)
 }
 
 func callWordFacts(call *syntax.CallExpr) ([]shellWordFact, []string) {
@@ -234,11 +250,14 @@ func callWordFacts(call *syntax.CallExpr) ([]shellWordFact, []string) {
 	return facts, tokens
 }
 
-func (b *shellEvidenceBudget) visitArgv(ctx context.Context, facts []shellWordFact, tokens []string, depth int) {
+func (b *shellEvidenceBudget) visitArgv(ctx context.Context, facts []shellWordFact, tokens []string, depth int, assignments ...string) {
 	if len(tokens) == 0 {
 		return
 	}
 	var normalized ClassifiedCommand
+	for _, assignment := range assignments {
+		normalized.recordStartupAssignment(assignment)
+	}
 	i := stripWrappers(tokens, 0, &normalized)
 	b.evidence.Merge(normalized.Evidence)
 	i = skipLeadingEnvAssignments(tokens, i, &normalized)
@@ -258,6 +277,12 @@ func (b *shellEvidenceBudget) visitArgv(ctx context.Context, facts []shellWordFa
 		}
 	}
 	command := filepath.Base(facts[i].value)
+	for name, value := range normalized.startupEnv {
+		if startupAssignment(name, value, command, tokens[i+1:]) {
+			b.evidence.Merge(incompleteEvidence(EvidenceDynamicPayload))
+		}
+	}
+	b.visitContextOptions(command, tokens[i+1:], normalized.ForeignContext || depth > 0)
 	if foreignContainerExecution(command, tokens[i+1:]) {
 		b.evidence.Merge(incompleteEvidence(EvidenceDynamicContext))
 	}
@@ -268,7 +293,7 @@ func (b *shellEvidenceBudget) visitArgv(ctx context.Context, facts []shellWordFa
 	b.evidence.Merge(assessTargetArgv(facts[i:], tokens[i:]).evidence)
 	b.visitRoleArguments(command, args)
 	b.visitPayload(ctx, command, tokens[i:], depth)
-	b.visitLauncher(ctx, command, facts[i:], tokens[i:], depth)
+	b.visitLauncher(ctx, command, facts[i:], tokens[i:], depth, normalized.ForeignContext || depth > 0)
 }
 
 func anyUnknown(facts []shellWordFact) bool {
@@ -289,6 +314,15 @@ func (b *shellEvidenceBudget) visitRoleArguments(command string, args []shellWor
 	case "printf":
 		if !nonmutatingPrintfFormat(args) {
 			b.evidence.Merge(incompleteEvidence(EvidenceDynamicPayload))
+		}
+	case "find":
+		// Even a predicate's data operand is only proven inert when the
+		// expansion occupies one argument. Field splitting can add actions.
+		for _, arg := range args {
+			if !arg.known && !arg.singleField {
+				b.evidence.Merge(incompleteEvidence(EvidenceWrapperIncomplete))
+				break
+			}
 		}
 	case "ssh":
 		if anyUnknown(args) {
@@ -387,22 +421,12 @@ func (b *shellEvidenceBudget) visitPayload(ctx context.Context, command string, 
 	}
 }
 
-func (b *shellEvidenceBudget) visitLauncher(ctx context.Context, command string, facts []shellWordFact, tokens []string, depth int) {
+func (b *shellEvidenceBudget) visitLauncher(ctx context.Context, command string, facts []shellWordFact, tokens []string, depth int, foreign bool) {
 	if depth >= maxRecursionDepth {
 		return
 	}
 	if command == "find" {
-		ranges, complete := findExecRanges(tokens, 0)
-		if !complete {
-			b.evidence.Merge(incompleteEvidence(EvidenceWrapperIncomplete))
-		}
-		for _, r := range ranges {
-			if r.directoryContext {
-				b.evidence.Merge(incompleteEvidence(EvidenceDynamicContext))
-			}
-			childFacts, childTokens := placeholderArgv(facts[r.start:r.end], tokens[r.start:r.end], "{}")
-			b.visitArgv(ctx, childFacts, childTokens, depth+1)
-		}
+		b.visitFindLauncher(ctx, facts, tokens, depth, foreign)
 		return
 	}
 	spec, ok := launcherSpecs[command]
@@ -431,6 +455,34 @@ func (b *shellEvidenceBudget) visitLauncher(ctx context.Context, command string,
 			childFacts = append(childFacts, shellWordFact{})
 			childTokens = append(childTokens, "\x00")
 		}
+		b.visitArgv(ctx, childFacts, childTokens, depth+1)
+	}
+}
+
+func (b *shellEvidenceBudget) visitFindLauncher(ctx context.Context, facts []shellWordFact, tokens []string, depth int, foreign bool) {
+	actions, complete := findActions(tokens, 1)
+	for _, action := range actions {
+		if isFindOutput(action.kind) {
+			target := facts[action.start]
+			if !target.known {
+				b.evidence.Merge(incompleteEvidence(EvidenceDynamicTarget))
+			} else if b.rawSource {
+				b.referencedInputs++
+				b.findOutputs = append(b.findOutputs, findOutputContext{target.value, foreign})
+			}
+		}
+	}
+	if !complete {
+		b.evidence.Merge(incompleteEvidence(EvidenceWrapperIncomplete))
+	}
+	for _, action := range actions {
+		if !isFindExec(action.kind) {
+			continue
+		}
+		if action.directoryContext {
+			b.evidence.Merge(incompleteEvidence(EvidenceDynamicContext))
+		}
+		childFacts, childTokens := placeholderArgv(facts[action.start:action.end], tokens[action.start:action.end], "{}")
 		b.visitArgv(ctx, childFacts, childTokens, depth+1)
 	}
 }

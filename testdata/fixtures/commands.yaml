@@ -658,7 +658,7 @@ fixtures:
   - command: "rm -R /"
     expected: "BLOCKED"
     description: "recursive rm without -f on root"
-  - command: "git -C /repo push --force origin main"
+  - command: "git -C . push --force origin main"
     expected: "CAUTION"
     description: "git global options do not hide force push"
   - command: "mise exec -- git reset --hard"

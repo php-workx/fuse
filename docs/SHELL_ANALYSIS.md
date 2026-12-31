@@ -172,3 +172,34 @@ Measured on one Linux amd64 cloud machine using Go 1.26.12, median of three
 The bounded path avoids the oversized read, and repeated unchanged interpreter
 identity reads use the existing cache. A result without a complete digest
 cannot assert that the file's contents were verified.
+
+### Command-specific argument roles
+
+The classifier distinguishes broad process selectors from positive literal PID
+operands and read-only signal queries. Shell startup-file variables are only
+considered as executable-input roles when assigned to a receiving shell;
+ordinary text containing the same names is not a startup assignment.
+Git's explicit `-C` chain is resolved against the request cwd, with explicit
+repository/work-tree paths resolved in the resulting context. Unproven paths
+require approval; proven directory identities contribute digests to the
+classification decision key. This is path evidence, not a guarantee of Git
+configuration or repository contents.
+
+For AWS, gcloud and Azure CLI, the classifier consumes a documented subset of
+common global flags with their actual operands. Only recognized command paths
+are candidates for read-only rules; an unresolved service, group or action
+requires approval, while known action data is separate. A flag value that
+happens to be `list` or `show` is not a read-only command. Unknown option grammar is not silently
+interpreted as a safe command. For `find`, predicate values, child commands,
+and file-output actions are distinct roles: ordinary, proven single-field predicate data remains
+inert, while unknown expression positions or field splitting prevent proof
+of the action. File outputs use the same sensitive-destination checks and
+mandatory device/configuration write rules as redirects.
+
+These roles follow the command documentation rather than reconstructing or
+executing CLI behavior: [Git](https://git-scm.com/docs/git),
+[AWS CLI](https://docs.aws.amazon.com/cli/latest/reference/),
+[gcloud](https://docs.cloud.google.com/sdk/gcloud/reference/),
+[Azure CLI](https://learn.microsoft.com/en-us/cli/azure/azure-cli-global-parameters),
+[Bash startup files](https://www.gnu.org/software/bash/manual/html_node/Bash-Startup-Files.html), and
+[GNU Findutils](https://www.gnu.org/software/findutils/manual/html_mono/find.html).

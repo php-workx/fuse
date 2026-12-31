@@ -501,6 +501,10 @@ func hasDryRunRule(matches []core.BuiltinMatch, ruleID string) bool {
 
 type windowsIEXDryRunEvaluator struct{}
 
+func (e *windowsIEXDryRunEvaluator) EvaluateHardcodedOutputTarget(string) (core.Decision, string) {
+	return "", ""
+}
+
 func (e *windowsIEXDryRunEvaluator) EvaluateHardcoded(classNorm string) (core.Decision, string) {
 	return "", ""
 }
@@ -531,6 +535,10 @@ func (e *windowsIEXDryRunEvaluator) IsSafeJustRecipe(recipe string) bool {
 
 type firstCallOnlyDryRunEvaluator struct {
 	calls int
+}
+
+func (e *firstCallOnlyDryRunEvaluator) EvaluateHardcodedOutputTarget(string) (core.Decision, string) {
+	return "", ""
 }
 
 func (e *firstCallOnlyDryRunEvaluator) EvaluateHardcoded(classNorm string) (core.Decision, string) {
