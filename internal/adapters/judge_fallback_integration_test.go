@@ -19,6 +19,18 @@ import (
 	"github.com/php-workx/fuse/internal/policy"
 )
 
+type fallbackProviderCase struct {
+	name        string
+	mode        string
+	body        string
+	wantCalls   int
+	wantError   bool
+	wantReview  bool
+	wantResult  core.Decision
+	skipTrigger bool
+	fallback    bool
+}
+
 func TestJudgeFallbackProviderOutcomes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses isolated Unix CLI fixtures")
@@ -28,17 +40,7 @@ func TestJudgeFallbackProviderOutcomes(t *testing.T) {
 		safeResponse     = `printf '%s\n' '{"decision":"SAFE","confidence":0.99,"reasoning":"reviewed"}'`
 		approvalResponse = `printf '%s\n' '{"decision":"APPROVAL","confidence":0.99,"reasoning":"reviewed"}'`
 	)
-	tests := []struct {
-		name        string
-		mode        string
-		body        string
-		wantCalls   int
-		wantError   bool
-		wantReview  bool
-		wantResult  core.Decision
-		skipTrigger bool
-		fallback    bool
-	}{
+	tests := []fallbackProviderCase{
 		{name: "off", mode: "off", body: cautionResponse, wantResult: core.DecisionCaution, fallback: true},
 		{name: "unavailable", mode: "active", wantResult: core.DecisionCaution, fallback: true},
 		{name: "shadow", mode: "shadow", body: cautionResponse, wantCalls: 1, wantReview: true, wantResult: core.DecisionCaution, fallback: true},
@@ -57,40 +59,45 @@ func TestJudgeFallbackProviderOutcomes(t *testing.T) {
 	for _, tc := range tests {
 		for _, fallback := range []string{"approve", "log"} {
 			t.Run(tc.name+"/"+fallback, func(t *testing.T) {
-				logPath := installFallbackTestJudge(t, tc.body)
-				cfg := config.ProfileDefaults(config.ProfileBalanced)
-				cfg.CautionFallback = fallback
-				cfg.LLMJudge.Mode = tc.mode
-				cfg.LLMJudge.Provider = "claude"
-				// Use a unique config per fixture to prevent cached judge state leaking between tests.
-				cfg.LLMJudge.Model = t.Name()
-				cfg.LLMJudge.Timeout = "5s"
-				if tc.skipTrigger {
-					cfg.LLMJudge.TriggerDecisions = []string{"approval"}
-				}
-				if tc.name == "timeout" {
-					cfg.LLMJudge.Timeout = "1s"
-				}
-				result := &core.ClassifyResult{Decision: core.DecisionCaution, Reason: "test classification"}
-				classified, verdict := judge.MaybeJudge(context.Background(), cfg, result, profileJudgePromptContext(core.DecisionCaution))
-				if (verdict != nil) != tc.wantReview || (verdict != nil && verdict.Error != "") != tc.wantError {
-					t.Fatalf("unexpected judge outcome: %+v", verdict)
-				}
-				if classified.Decision != tc.wantResult {
-					t.Fatalf("judge decision %q, want %q", classified.Decision, tc.wantResult)
-				}
-				want := tc.wantResult
-				if fallback == "approve" && tc.fallback {
-					want = core.DecisionApproval
-				}
-				if got := EffectiveDecision(classified, verdict, cfg); got != want {
-					t.Errorf("effective decision %q, want %q", got, want)
-				}
-				if count := judgeInvocationCount(t, logPath); count != tc.wantCalls {
-					t.Fatalf("judge calls = %d, want %d", count, tc.wantCalls)
-				}
+				assertFallbackProviderOutcome(t, tc, fallback)
 			})
 		}
+	}
+}
+
+func assertFallbackProviderOutcome(t *testing.T, tc fallbackProviderCase, fallback string) {
+	t.Helper()
+	logPath := installFallbackTestJudge(t, tc.body)
+	cfg := config.ProfileDefaults(config.ProfileBalanced)
+	cfg.CautionFallback = fallback
+	cfg.LLMJudge.Mode = tc.mode
+	cfg.LLMJudge.Provider = "claude"
+	// Use a unique config per fixture to prevent cached judge state leaking between tests.
+	cfg.LLMJudge.Model = t.Name()
+	cfg.LLMJudge.Timeout = "5s"
+	if tc.skipTrigger {
+		cfg.LLMJudge.TriggerDecisions = []string{"approval"}
+	}
+	if tc.name == "timeout" {
+		cfg.LLMJudge.Timeout = "1s"
+	}
+	result := &core.ClassifyResult{Decision: core.DecisionCaution, Reason: "test classification"}
+	classified, verdict := judge.MaybeJudge(context.Background(), cfg, result, profileJudgePromptContext(core.DecisionCaution))
+	if (verdict != nil) != tc.wantReview || (verdict != nil && verdict.Error != "") != tc.wantError {
+		t.Fatalf("unexpected judge outcome: %+v", verdict)
+	}
+	if classified.Decision != tc.wantResult {
+		t.Fatalf("judge decision %q, want %q", classified.Decision, tc.wantResult)
+	}
+	want := tc.wantResult
+	if fallback == "approve" && tc.fallback {
+		want = core.DecisionApproval
+	}
+	if got := EffectiveDecision(classified, verdict, cfg); got != want {
+		t.Errorf("effective decision %q, want %q", got, want)
+	}
+	if count := judgeInvocationCount(t, logPath); count != tc.wantCalls {
+		t.Fatalf("judge calls = %d, want %d", count, tc.wantCalls)
 	}
 }
 
