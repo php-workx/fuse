@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/php-workx/fuse/internal/inspect"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // maxInputSize is the maximum allowed raw command length (10 KB). Tightened
@@ -237,7 +238,18 @@ func ClassifyContext(ctx context.Context, req ShellRequest, evaluator PolicyEval
 		return classifyBudgetLimited(result, displayNorm, evaluator, req.URLPolicy), nil
 	}
 
-	if strings.Contains(req.RawCommand, "mktemp") && strings.Contains(req.RawCommand, "rm") && IsProvableMktempCleanup(req.RawCommand) {
+	// A raw AST proof avoids interpreting quoted output or a static data heredoc
+	// as executable shell. Never bypass an incomplete pre-scan or its floor.
+	if rawEvidence.Status != AnalysisIncomplete {
+		if data, ok := proveInertOutput(req.RawCommand); ok {
+			result.Evidence.Merge(rawEvidence)
+			classifyInertOutput(result, req, displayNorm, data, evaluator)
+			return result, nil
+		}
+	}
+
+	hasSensitiveOutput := slices.Contains(rawEvidence.Codes, EvidenceSensitiveRedirect)
+	if !hasSensitiveOutput && strings.Contains(req.RawCommand, "mktemp") && strings.Contains(req.RawCommand, "rm") && IsProvableMktempCleanup(req.RawCommand) {
 		result.Decision = DecisionCaution
 		result.Reason = "provable mktemp cleanup"
 		result.Evidence.Merge(completedEvidence(EvidenceKnownRisk))
@@ -1457,8 +1469,6 @@ var dangerousPythonInline = regexp.MustCompile(
 		`boto3|google\.cloud|azure\.)`,
 )
 
-var pythonHeredocCommandPattern = regexp.MustCompile(`\b(?:uv\s+run\s+)?python[23]?(?:\s+-[A-Za-z0-9]+)*\s+-\s+<<-?\s*['"]?\w+['"]?`)
-
 // Residual regexes that surface patterns not yet covered by the Python scanner.
 // They are consulted as a supplement to inspect.ScanPython so heredoc analysis
 // still catches packaging, FFI, getattr, and broader dangerous primitives.
@@ -1562,13 +1572,36 @@ func isSafeHeredocUsage(cmd string) bool {
 	return reSafeHeredocCmd.MatchString(cmd)
 }
 
-// reCatHeredoc matches $(cat <<'EOF' or $(cat <<EOF or $(\ncat <<
-var reCatHeredoc = regexp.MustCompile(`\$\(\s*\n?\s*cat\s+<<`)
-
-// isCatHeredocSubstitution returns true when the $() in the command is
-// specifically a cat<<heredoc pattern (passing a multi-line string literal).
+// A substitution exemption requires a single proven literal-data cat receiver.
 func isCatHeredocSubstitution(cmd string) bool {
-	return reCatHeredoc.MatchString(cmd)
+	prog, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
+	if err != nil {
+		return false
+	}
+	found, valid := false, true
+	syntax.Walk(prog, func(n syntax.Node) bool {
+		subst, ok := n.(*syntax.CmdSubst)
+		if !ok {
+			return true
+		}
+		found = true
+		if len(subst.Stmts) != 1 {
+			valid = false
+			return false
+		}
+		stmt := subst.Stmts[0]
+		receiver, proven := proveOutputCall(stmt)
+		if !proven || receiver != "cat" || stmt.Background || stmt.Negated || stmt.Coprocess {
+			valid = false
+			return false
+		}
+		_, proven = collectOutputRedirects(cmd, stmt, receiver)
+		if !proven {
+			valid = false
+		}
+		return false
+	})
+	return found && valid
 }
 
 func isSafePythonInline(cmd string) bool {
@@ -1576,10 +1609,6 @@ func isSafePythonInline(cmd string) bool {
 		return false
 	}
 	return !dangerousPythonInline.MatchString(cmd)
-}
-
-func isPythonHeredocCommand(cmd string) bool {
-	return pythonHeredocCommandPattern.MatchString(cmd)
 }
 
 // classifyPythonHeredocBody inspects a Python heredoc body using the shared
@@ -1592,6 +1621,18 @@ func isPythonHeredocCommand(cmd string) bool {
 // what specifically fired instead of a generic "side effect" string.
 func classifyPythonHeredocBody(body string) extractedSubCommandResult {
 	signals := inspect.ScanPython([]byte(body))
+	if inspect.HasPythonRecursiveRemoval(body) {
+		return extractedSubCommandResult{
+			decision: DecisionApproval, reason: "Python heredoc performs destructive filesystem operation (recursive removal)",
+			evidence: completedEvidence(EvidenceKnownRisk),
+		}
+	}
+
+	// The legacy scanner also matches the spelling in literal prose. Only
+	// this specific signal has a separate role proof; retain all other risks.
+	signals = slices.DeleteFunc(signals, func(sig inspect.Signal) bool {
+		return sig.Category == "destructive_fs" && sig.Match == "shutil.rmtree"
+	})
 
 	// Secret-like file reads take precedence so the reason stays specific.
 	for _, s := range signals {
@@ -1770,10 +1811,28 @@ func classifyInlineBodiesRecursive(
 	acc := &inlineAccumulator{complete: heredocComplete && cmdSubstComplete, run: run, foreign: foreign}
 
 	if heredocBody != "" {
-		if isPythonHeredocCommand(cmd) {
+		switch receiver := staticHeredocReceiver(cmd); receiver {
+		case "python", "python2", "python3":
 			acc.applyResult(classifyPythonHeredocBody(heredocBody), "inline Python heredoc")
-		} else {
+		case "", "sh", "bash", "dash":
 			acc.classifyHeredocBody(ctx, heredocBody, evaluator, cwd, depth)
+		default:
+			acc.evidence.Merge(incompleteEvidence(EvidenceShellDialectUnsupported))
+			acc.update(DecisionApproval, "interpreter heredoc requires inspection")
+			// Node's supported scanner contributes risk without treating JS as Bash.
+			if receiver == "node" {
+				for _, signal := range inspect.ScanJavaScript([]byte(heredocBody)) {
+					acc.update(DecisionApproval, "JavaScript heredoc contains "+signal.Category)
+				}
+			}
+			// Preserve hardcoded restrictions on opaque content; never use a
+			// successful Bash parse of another language to certify coverage.
+			if evaluator != nil {
+				if d, reason := evaluator.EvaluateHardcoded(heredocBody); d != "" {
+					acc.evidence.Merge(NewAnalysisEvidence(AnalysisComplete, EvidenceHardcodedBlock, d))
+					acc.update(d, reason)
+				}
+			}
 		}
 	}
 	for _, subst := range cmdSubsts {

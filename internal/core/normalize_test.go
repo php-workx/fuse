@@ -917,6 +917,32 @@ func TestExtractCommandSubstitution_CatExempt(t *testing.T) {
 	}
 }
 
+func TestCatHeredocDescriptorExtraction(t *testing.T) {
+	for _, tt := range []struct {
+		name, redirect string
+		exempt         bool
+	}{
+		{"default stdin", "<<'DOC'", true},
+		{"explicit stdin", "0<<'DOC'", true},
+		{"padded stdin", "00<<'DOC'", true},
+		{"nonstdin", "3<<'DOC'", false},
+		{"overridden stdin", "<<'DOC' 00>./fixture", false},
+		{"named descriptor", "{fixture}<<'DOC'", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			command := "echo \"$(cat " + tt.redirect + "\nexample\nDOC\n)\""
+			results, complete := extractCommandSubstitutions(command)
+			if !complete || (len(results) == 0) != tt.exempt {
+				t.Errorf("substitution: %v complete=%t exempt=%t", results, complete, tt.exempt)
+			}
+			body, complete := extractHeredocBody(command)
+			if !complete || (body == "") != tt.exempt {
+				t.Errorf("heredoc: %q complete=%t exempt=%t", body, complete, tt.exempt)
+			}
+		})
+	}
+}
+
 func TestExtractCommandSubstitution_ParseError(t *testing.T) {
 	results, complete := extractCommandSubstitutions("echo $('unbalanced")
 	if complete {

@@ -100,12 +100,21 @@ func (b *shellEvidenceBudget) visitScript(ctx context.Context, command string, d
 // Redirections have a separate role from ordinary argv data. Heredoc
 // delimiters and here-string data are not paths.
 func (b *shellEvidenceBudget) visitRedirect(r *syntax.Redirect) {
+	if _, known := redirectDescriptor(r); !known {
+		b.evidence.Merge(incompleteEvidence(EvidenceDynamicContext))
+	}
 	switch r.Op {
 	case syntax.RdrOut, syntax.AppOut, syntax.RdrInOut, syntax.RdrClob, syntax.RdrAll, syntax.AppAll, syntax.DplOut:
 		if pureProcessSubstitution(r.Word) {
 			b.checkProcessReceiver(r.Word)
-		} else if !wordFact(r.Word).known {
-			b.evidence.Merge(incompleteEvidence(EvidenceDynamicTarget))
+		} else {
+			target := wordFact(r.Word)
+			if !target.known {
+				b.evidence.Merge(incompleteEvidence(EvidenceDynamicTarget))
+			} else if b.rawSource && filepath.IsAbs(target.value) && !standardOutputDevice(target.value) && sensitiveOutputPath(filepath.Clean(target.value)) {
+				// Only lexical absolute paths here: nested/remote execution must not inherit local filesystem proof.
+				b.evidence.Merge(NewAnalysisEvidence(AnalysisComplete, EvidenceSensitiveRedirect, DecisionApproval))
+			}
 		}
 	}
 }
@@ -275,6 +284,10 @@ func (b *shellEvidenceBudget) visitRoleArguments(command string, args []shellWor
 	case "rm", "rmdir", "unlink", "shred", "mv", "cp", "chmod", "chown", "chgrp", "kill", "pkill", "killall", "truncate", "dd", "tee", "touch", "mkdir", "ln":
 		if anyUnknown(args) {
 			b.evidence.Merge(incompleteEvidence(EvidenceDynamicTarget))
+		}
+	case "printf":
+		if !nonmutatingPrintfFormat(args) {
+			b.evidence.Merge(incompleteEvidence(EvidenceDynamicPayload))
 		}
 	case "ssh":
 		if anyUnknown(args) {
@@ -513,6 +526,7 @@ func containerSubcommand(args []string, valueFlags map[string]bool) int {
 func (b *shellEvidenceBudget) visitStdinCode(ctx context.Context, stmt *syntax.Stmt, depth int) {
 	receiver := stdinReceiver(stmt)
 	if receiver == "" {
+		b.visitCatHeredocFD(stmt)
 		return
 	}
 	for _, r := range stmt.Redirs {
@@ -542,6 +556,22 @@ func (b *shellEvidenceBudget) visitStdinCode(ctx context.Context, stmt *syntax.S
 	}
 	if b.rawSource {
 		b.evidence.Merge(incompleteEvidence(EvidenceDynamicPayload))
+	}
+}
+
+func (b *shellEvidenceBudget) visitCatHeredocFD(stmt *syntax.Stmt) {
+	if len(stmt.Redirs) == 0 {
+		return
+	}
+	actual, ok := proveOutputCall(stmt)
+	if !ok || actual != "cat" {
+		return
+	}
+	for _, r := range stmt.Redirs {
+		fd, known := redirectDescriptor(r)
+		if (r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc) && (!known || fd != 0) {
+			b.evidence.Merge(incompleteEvidence(EvidenceDynamicPayload))
+		}
 	}
 }
 

@@ -178,3 +178,31 @@ for the supported role-aware subset and request budgets. Stronger general
 approval context is separate work. Existing ordinary approval records retain
 the legacy scope and lifecycle; their integrity and one-use lifecycle are not
 covered by this scoped-grant change.
+
+### Literal output and redirected writes
+
+A single direct `echo` or `printf` with literal arguments, or `cat` consuming a
+single quoted literal heredoc, may be classified as data rather than executable
+shell. This proof excludes ambiguous wrappers, compound and pipeline execution,
+dynamic arguments, and other stdin receivers. It does not erase the actual
+redirection targets, URL protections, or explicit restricting user policy.
+Relative destinations require a known existing absolute working directory;
+otherwise the analysis is incomplete and requires approval. Sensitive output
+locations require approval and existing mandatory blocks remain
+in force. Static absolute output targets are also checked in nested shell
+constructs; dynamic targets retain the mandatory incomplete-analysis floor.
+Known standard output devices remain available.
+
+The `sensitive_redirect` evidence code records a recognized sensitive write
+target. Path checks are lexical with bounded resolution of existing symlinks,
+preserving parent components until filesystem resolution; they cannot enforce
+filesystem immutability or determine all foreign runtime
+targets. Heredoc Python analysis uses the actual recognized stdin interpreter
+and its existing language scanner rather than interpreting Python as shell.
+Other interpreter stdin remains incomplete unless supported; scanner signals
+can raise the decision but do not establish complete interpretation.
+
+SSH configuration-print commands (`ssh -G`) retain the conservative SSH verdict
+when the effective configuration is unknown. A syntactically read-only flag is
+not sufficient evidence that all configuration-driven behavior is inert; Fuse
+does not execute SSH or read private SSH configuration to prove that here.

@@ -1027,26 +1027,26 @@ func TestClassify_IncompleteAnalysisIsRiskSensitive(t *testing.T) {
 		failClosed     bool
 	}{
 		{
-			name: "heredoc body extraction incomplete requires approval until data-role analysis",
+			name: "quoted markdown heredoc is data not incomplete shell",
 			command: `cat > /tmp/review.md <<'EOF'
 # Review Note
 
 This is prose with punctuation (not shell).
 EOF`,
-			expected:       core.DecisionApproval,
-			reasonContains: "without critical indicators",
-			failClosed:     true,
+			expected:       core.DecisionSafe,
+			reasonContains: "literal data receiver",
+			failClosed:     false,
 		},
 		{
-			name: "markdown heredoc mentioning iac destruction requires approval",
+			name: "quoted markdown destruction example is inert data",
 			command: `cat > /tmp/review.md <<'EOF'
 # Review Note
 
 The command terraform destroy prod (with malformed prose should be reviewed.
 EOF`,
-			expected:       core.DecisionApproval,
-			reasonContains: "critical indicators",
-			failClosed:     true,
+			expected:       core.DecisionSafe,
+			reasonContains: "literal data receiver",
+			failClosed:     false,
 		},
 		{
 			name:           "compound parse error requires approval",

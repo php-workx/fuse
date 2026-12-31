@@ -291,3 +291,31 @@ func signalCategories(signals []Signal) map[string]bool {
 	}
 	return cats
 }
+
+// These are source-text fixtures, never executed.
+func TestHasPythonRecursiveRemoval(t *testing.T) {
+	tests := []struct {
+		name, code string
+		want       bool
+	}{
+		{"direct reference", `shutil.rmtree("fixture")`, true},
+		{"module alias", "import shutil as fixture\nfixture.rmtree('fixture')", true},
+		{"comma import", "import os, shutil as fixture\nfixture.rmtree('fixture')", true},
+		{"from alias", "from shutil import rmtree as fixture\nfixture('fixture')", true},
+		{"parenthesized import", "from shutil import (copy, rmtree as fixture)\nfixture('fixture')", true},
+		{"executable formatted expression", `print(f'{shutil.rmtree("fixture")}')`, true},
+		{"module import only", "import shutil\nprint(shutil.which('fixture'))", false},
+		{"module alias without removal", "import shutil as fixture\nprint(fixture.which('fixture'))", false},
+		{"ordinary literal", `print("shutil.rmtree('fixture')")`, false},
+		{"triple literal", "print(\"\"\"\nshutil.rmtree('fixture')\n\"\"\")", false},
+		{"raw literal", `print(r"shutil.rmtree('fixture')")`, false},
+		{"comment", "# import shutil as fixture\nprint('example') # fixture.rmtree('fixture')", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := HasPythonRecursiveRemoval(tt.code); got != tt.want {
+				t.Errorf("recursive removal role = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

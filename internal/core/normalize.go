@@ -1143,19 +1143,6 @@ func extractCommandSubstitutions(cmd string) (results []string, complete bool) {
 	return results, complete
 }
 
-// isStmtCatCommand returns true if the statement's command is "cat".
-func isStmtCatCommand(stmt *syntax.Stmt) bool {
-	if stmt == nil || stmt.Cmd == nil {
-		return false
-	}
-	call, ok := stmt.Cmd.(*syntax.CallExpr)
-	if !ok || len(call.Args) == 0 {
-		return false
-	}
-	name := printNode(call.Args[0])
-	return filepath.Base(name) == "cat"
-}
-
 // extractCmdSubstContent extracts the textual content from a command substitution.
 // Returns "" for $(cat <<...) patterns (string quoting, not code execution).
 func extractCmdSubstContent(cs *syntax.CmdSubst) string {
@@ -1171,21 +1158,27 @@ func extractCmdSubstContent(cs *syntax.CmdSubst) string {
 	return strings.Join(parts, "; ")
 }
 
-// isCmdSubstCat returns true if the command substitution is a $(cat <<...) pattern.
+// isCmdSubstCat exempts only a literal quoted data heredoc with no other
+// operands, assignments, redirections or executing substitutions.
 func isCmdSubstCat(cs *syntax.CmdSubst) bool {
 	if len(cs.Stmts) != 1 {
 		return false
 	}
 	stmt := cs.Stmts[0]
-	if !isStmtCatCommand(stmt) {
+	if stmt.Negated || stmt.Background || stmt.Coprocess || len(stmt.Redirs) != 1 {
 		return false
 	}
-	for _, redir := range stmt.Redirs {
-		if redir.Op == syntax.Hdoc || redir.Op == syntax.DashHdoc {
-			return true
-		}
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) != 1 || len(call.Assigns) != 0 {
+		return false
 	}
-	return false
+	name := wordFact(call.Args[0])
+	if !name.known || name.value != "cat" {
+		return false
+	}
+	redir := stmt.Redirs[0]
+	fd, known := redirectDescriptor(redir)
+	return known && fd == 0 && (redir.Op == syntax.Hdoc || redir.Op == syntax.DashHdoc) && staticDataHeredoc(redir)
 }
 
 // extractSSHRemoteCommand extracts the remote command from an ssh invocation.
