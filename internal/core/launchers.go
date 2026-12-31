@@ -17,6 +17,7 @@ const (
 	launcherFlagProject = "--project"
 	launcherFlagPackage = "--package"
 	launcherFlagGroup   = "--group"
+	launcherFlagUser    = "--user"
 )
 
 // launcherSpec describes how a launcher lays out its arguments.
@@ -127,10 +128,10 @@ var launcherSpecs = map[string]launcherSpec{
 	},
 	"runuser": {
 		escalate:   true,
-		valueFlags: flagSet("-u", "--user", "-g", launcherFlagGroup, "-G", "--supp-group", "-s", "--shell", "-w", "--whitelist-environment"),
+		valueFlags: flagSet("-u", launcherFlagUser, "-g", launcherFlagGroup, "-G", "--supp-group", "-s", "--shell", "-w", "--whitelist-environment"),
 		shellFlags: flagSet("-c", launcherFlagCommand, "--session-command"),
 	},
-	"pkexec": {escalate: true, valueFlags: flagSet("--user", "-u")},
+	"pkexec": {escalate: true, valueFlags: flagSet(launcherFlagUser, "-u")},
 	"sg":     {positionals: 1, shellFlags: flagSet("-c")},
 }
 
@@ -170,7 +171,7 @@ func runuserMode(args []string, spec launcherSpec) launcherSpec {
 		if t == "--" || !strings.HasPrefix(t, "-") || spec.shellFlags[t] {
 			break
 		}
-		if strings.HasPrefix(t, "-u") || t == "--user" || strings.HasPrefix(t, "--user=") {
+		if strings.HasPrefix(t, "-u") || t == launcherFlagUser || strings.HasPrefix(t, launcherFlagUser+"=") {
 			spec.shellFlags = nil
 			return spec
 		}
