@@ -12,6 +12,7 @@ import (
 
 	"github.com/php-workx/fuse/internal/approve"
 	"github.com/php-workx/fuse/internal/config"
+	"github.com/php-workx/fuse/internal/core"
 	"github.com/php-workx/fuse/internal/db"
 )
 
@@ -45,13 +46,14 @@ type ApprovalsModel struct {
 	histOffset int
 
 	// UI state.
-	focus       approvalFocus
-	scopeSelect bool   // waiting for scope keypress after 'a'
-	confirming  string // "delete", "purge", or ""
-	confirmID   string
-	statusMsg   string         // transient footer message
-	showDetail  bool           // detail panel open for history item
-	detailView  viewport.Model // scrollable detail panel
+	focus              approvalFocus
+	scopeSelect        bool   // waiting for scope keypress after 'a'
+	resolvingPendingID string // scoped pending action awaiting refresh
+	confirming         string // "delete", "purge", or ""
+	confirmID          string
+	statusMsg          string         // transient footer message
+	showDetail         bool           // detail panel open for history item
+	detailView         viewport.Model // scrollable detail panel
 
 	// Policy recommendations from approval history (cached with TTL).
 	recommendations   []db.PolicyRecommendation
@@ -91,6 +93,18 @@ func (m *ApprovalsModel) SetData(approvals []db.Approval) {
 // SetPending updates the pending requests list.
 func (m *ApprovalsModel) SetPending(pending []db.PendingRequest) {
 	m.pending = pending
+	if m.resolvingPendingID != "" {
+		found := false
+		for i := range pending {
+			if pending[i].ID == m.resolvingPendingID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			m.resolvingPendingID = ""
+		}
+	}
 	if m.pendingIdx >= len(m.pending) && len(m.pending) > 0 {
 		m.pendingIdx = len(m.pending) - 1
 	}
@@ -172,12 +186,18 @@ func (m ApprovalsModel) handleNormalKey(k tea.Key) (ApprovalsModel, tea.Cmd) {
 func (m ApprovalsModel) handleActionKey(k tea.Key) (ApprovalsModel, tea.Cmd) {
 	switch {
 	case k.Code == 'a':
-		if m.focus == focusPending && len(m.pending) > 0 {
-			m.scopeSelect = true
+		scoped, ready := m.beginPendingAction()
+		if !ready {
 			return m, nil
 		}
+		if scoped {
+			return m, m.approveCmd("once")
+		}
+		m.scopeSelect = true
+		return m, nil
 	case k.Code == 'd' || k.Code == 'n':
-		if m.focus == focusPending && len(m.pending) > 0 {
+		_, ready := m.beginPendingAction()
+		if ready {
 			return m, m.denyCmd()
 		}
 	case key.Matches(k, keys.Enter):
@@ -199,16 +219,38 @@ func (m ApprovalsModel) handleActionKey(k tea.Key) (ApprovalsModel, tea.Cmd) {
 	return m, nil
 }
 
+// beginPendingAction suppresses repeated scoped actions until the pending list refreshes.
+func (m *ApprovalsModel) beginPendingAction() (scoped, ready bool) {
+	if m.focus != focusPending || m.pendingIdx < 0 || m.pendingIdx >= len(m.pending) {
+		return false, false
+	}
+	req := m.pending[m.pendingIdx]
+	if !core.IsScopedApprovalKey(req.DecisionKey) {
+		return false, true
+	}
+	if m.resolvingPendingID != "" {
+		return true, false
+	}
+	m.resolvingPendingID = req.ID
+	return true, true
+}
+
 func (m *ApprovalsModel) handleActionResult(msg tea.Msg) {
 	switch msg := msg.(type) {
 	case approveResultMsg:
 		if msg.err != nil {
+			if msg.pendingID == m.resolvingPendingID {
+				m.resolvingPendingID = ""
+			}
 			m.statusMsg = errMsgPrefix + msg.err.Error()
 		} else {
 			m.statusMsg = "Approved (" + msg.scope + ")"
 		}
 	case denyResultMsg:
 		if msg.err != nil {
+			if msg.pendingID == m.resolvingPendingID {
+				m.resolvingPendingID = ""
+			}
 			m.statusMsg = errMsgPrefix + msg.err.Error()
 		} else {
 			m.statusMsg = "Denied"
@@ -526,12 +568,14 @@ func (m ApprovalsModel) historyHeight() int {
 // Action commands — executed as tea.Cmd goroutines.
 
 type approveResultMsg struct {
-	scope string
-	err   error
+	pendingID string
+	scope     string
+	err       error
 }
 
 type denyResultMsg struct {
-	err error
+	pendingID string
+	err       error
 }
 
 type deleteResultMsg struct {
@@ -553,11 +597,10 @@ func (m ApprovalsModel) approveCmd(scope string) tea.Cmd {
 	return func() tea.Msg {
 		mgr, err := approve.NewManager(database, secret)
 		if err != nil {
-			return approveResultMsg{err: err}
+			return approveResultMsg{pendingID: req.ID, err: err}
 		}
-		err = mgr.CreateApproval(req.DecisionKey, "APPROVAL", scope, req.SessionID)
+		err = createPendingGrant(mgr, database, req, "APPROVAL", scope)
 		if err == nil {
-			_ = database.DeletePendingRequest(req.ID)
 			_ = database.LogEvent(&db.EventRecord{
 				Command:            req.Command,
 				Decision:           "APPROVAL",
@@ -569,7 +612,7 @@ func (m ApprovalsModel) approveCmd(scope string) tea.Cmd {
 				UserResponse:       "approved_via_tui (scope: " + scope + ")",
 			})
 		}
-		return approveResultMsg{scope: scope, err: err}
+		return approveResultMsg{pendingID: req.ID, scope: scope, err: err}
 	}
 }
 
@@ -583,12 +626,11 @@ func (m ApprovalsModel) denyCmd() tea.Cmd {
 	return func() tea.Msg {
 		mgr, err := approve.NewManager(database, secret)
 		if err != nil {
-			return denyResultMsg{err: err}
+			return denyResultMsg{pendingID: req.ID, err: err}
 		}
 		// Deny with "once" scope — blocks THIS request, not future ones.
-		err = mgr.CreateApproval(req.DecisionKey, "BLOCKED", "once", req.SessionID)
+		err = createPendingGrant(mgr, database, req, "BLOCKED", "once")
 		if err == nil {
-			_ = database.DeletePendingRequest(req.ID)
 			_ = database.LogEvent(&db.EventRecord{
 				Command:            req.Command,
 				Decision:           "BLOCKED",
@@ -600,8 +642,22 @@ func (m ApprovalsModel) denyCmd() tea.Cmd {
 				UserResponse:       "denied_via_tui",
 			})
 		}
-		return denyResultMsg{err: err}
+		return denyResultMsg{pendingID: req.ID, err: err}
 	}
+}
+
+func createPendingGrant(mgr *approve.Manager, database *db.DB, req db.PendingRequest, decision, scope string) error {
+	if core.IsScopedApprovalKey(req.DecisionKey) {
+		if scope != "once" {
+			return fmt.Errorf("unverified approval must use once scope")
+		}
+		return mgr.CreateScopedPendingApproval(req, decision)
+	}
+	if err := mgr.CreateApproval(req.DecisionKey, decision, scope, req.SessionID); err != nil {
+		return err
+	}
+	_ = database.DeletePendingRequest(req.ID)
+	return nil
 }
 
 func currentProfile() string {

@@ -930,9 +930,9 @@ func TestClassify_InlineScript(t *testing.T) {
 		expected core.Decision
 	}{
 		{
-			name:     "heredoc pattern incomplete low-risk logged",
+			name:     "heredoc pattern incomplete requires approval",
 			command:  "cat <<EOF",
-			expected: core.DecisionCaution,
+			expected: core.DecisionApproval,
 		},
 		{
 			name:     "eval command",
@@ -1027,15 +1027,15 @@ func TestClassify_IncompleteAnalysisIsRiskSensitive(t *testing.T) {
 		failClosed     bool
 	}{
 		{
-			name: "markdown heredoc write is log only",
+			name: "heredoc body extraction incomplete requires approval until data-role analysis",
 			command: `cat > /tmp/review.md <<'EOF'
 # Review Note
 
 This is prose with punctuation (not shell).
 EOF`,
-			expected:       core.DecisionCaution,
+			expected:       core.DecisionApproval,
 			reasonContains: "without critical indicators",
-			failClosed:     false,
+			failClosed:     true,
 		},
 		{
 			name: "markdown heredoc mentioning iac destruction requires approval",
@@ -1049,11 +1049,11 @@ EOF`,
 			failClosed:     true,
 		},
 		{
-			name:           "compound parse error low risk is log only",
+			name:           "compound parse error requires approval",
 			command:        `rtk for f in docs/*.md; do echo "$f"; done`,
-			expected:       core.DecisionCaution,
+			expected:       core.DecisionApproval,
 			reasonContains: "without critical indicators",
-			failClosed:     false,
+			failClosed:     true,
 		},
 		{
 			name:           "compound parse error with cloud delete requires approval",
@@ -1507,7 +1507,7 @@ rules:
 	}
 }
 
-func TestClassify_CompoundSplitErrorBareEnvDocsIsLowRisk(t *testing.T) {
+func TestClassify_CompoundSplitErrorBareEnvDocsRequiresApproval(t *testing.T) {
 	result, err := core.Classify(core.ShellRequest{
 		RawCommand: "custom-tool update env docs )",
 		Cwd:        "/tmp",
@@ -1517,8 +1517,8 @@ func TestClassify_CompoundSplitErrorBareEnvDocsIsLowRisk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Classify: %v", err)
 	}
-	if result.Decision != core.DecisionCaution {
-		t.Fatalf("decision = %s, want CAUTION for bare env prose (reason: %s)", result.Decision, result.Reason)
+	if result.Decision != core.DecisionApproval || result.Evidence.Status != core.AnalysisIncomplete {
+		t.Fatalf("decision = %s, evidence = %s; want APPROVAL and incomplete for malformed prose (reason: %s)", result.Decision, result.Evidence.Status, result.Reason)
 	}
 }
 
@@ -1845,11 +1845,12 @@ func TestClassify_PythonHeredocBodiesDriveDecision(t *testing.T) {
 			minSeverity: core.DecisionCaution,
 		},
 		{
-			name: "malformed heredoc without critical indicators logs only",
+			name: "malformed heredoc without critical indicators requires approval",
 			command: "python - <<'PY'\n" +
 				"print('unterminated')\n",
-			minSeverity: core.DecisionCaution,
-			maxSeverity: core.DecisionCaution,
+			minSeverity:   core.DecisionApproval,
+			maxSeverity:   core.DecisionApproval,
+			wantFailClose: true,
 		},
 	}
 

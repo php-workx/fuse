@@ -32,6 +32,8 @@ type ClassifyResult struct {
 	Reason               string
 	RuleID               string
 	DecisionKey          string
+	ApprovalKey          string // context-specific once-only key when analysis is unverified
+	Evidence             AnalysisEvidence
 	SubResults           []SubCommandResult
 	DryRunMatches        []BuiltinMatch // rules that matched but were not enforced (per-tag dryrun)
 	TagOverrideEnforced  bool           // true when the decision was enforced by a tag_override (should block even in dryrun)
@@ -44,9 +46,16 @@ type ClassifyResult struct {
 // Slices are deep-copied to avoid aliasing with the original.
 func (r *ClassifyResult) WithDecision(d Decision, reason string) *ClassifyResult {
 	result := *r
-	result.Decision = d
-	result.Reason = reason
+	result.Decision = MaxDecision(d, r.AnalysisFloor())
+	if result.Decision == d {
+		result.Reason = reason
+	}
+	result.Evidence = r.Evidence.Clone()
 	result.SubResults = append([]SubCommandResult(nil), r.SubResults...)
+	for i := range result.SubResults {
+		result.SubResults[i].Evidence = r.SubResults[i].Evidence.Clone()
+		result.SubResults[i].DryRunMatches = append([]BuiltinMatch(nil), r.SubResults[i].DryRunMatches...)
+	}
 	result.DryRunMatches = append([]BuiltinMatch(nil), r.DryRunMatches...)
 	return &result
 }
@@ -58,6 +67,7 @@ type SubCommandResult struct {
 	Reason               string
 	RuleID               string
 	FileHash             string
+	Evidence             AnalysisEvidence
 	DryRunMatches        []BuiltinMatch
 	TagOverrideEnforced  bool   // true when a tag_override explicitly enforced this decision
 	InlineBody           string // extracted inline script body
@@ -194,13 +204,15 @@ var sensitiveEnvPrefixes = []string{
 // The evaluator parameter provides policy rule evaluation; pass nil to skip
 // all policy/builtin rule checks (only safe-command heuristics will apply).
 func Classify(req ShellRequest, evaluator PolicyEvaluator) (*ClassifyResult, error) {
-	result := &ClassifyResult{}
+	result := &ClassifyResult{Evidence: completedEvidence("")}
+	defer result.finalizeEvidence(req)
 
 	// Step 1: Input validation — oversized commands are fail-closed APPROVAL.
 	if len(req.RawCommand) > maxInputSize {
 		displayNorm := DisplayNormalize(req.RawCommand)
 		result.Decision = DecisionApproval
 		result.Reason = fmt.Sprintf("command exceeds maximum size of %d bytes", maxInputSize)
+		result.Evidence.Merge(incompleteEvidence(EvidenceBudgetExhausted))
 		result.FailClosed = true
 		result.DecisionKey = ComputeDecisionKey(displayNorm, "")
 		return result, nil
@@ -212,6 +224,7 @@ func Classify(req ShellRequest, evaluator PolicyEvaluator) (*ClassifyResult, err
 	if IsProvableMktempCleanup(displayNorm) {
 		result.Decision = DecisionCaution
 		result.Reason = "provable mktemp cleanup"
+		result.Evidence.Merge(completedEvidence(EvidenceKnownRisk))
 		result.DecisionKey = ComputeDecisionKey(displayNorm, "")
 		return result, nil
 	}
@@ -219,6 +232,14 @@ func Classify(req ShellRequest, evaluator PolicyEvaluator) (*ClassifyResult, err
 	// Step 3: Compound command splitting.
 	subCmds, err := SplitCompoundCommand(displayNorm)
 	if err != nil {
+		if d, reason := inspectCommandURLs(displayNorm, req.URLPolicy); d == DecisionBlocked {
+			result.Decision = d
+			result.Reason = reason
+			result.Evidence.Merge(incompleteEvidence(EvidenceParseError))
+			result.Evidence.Merge(NewAnalysisEvidence(AnalysisComplete, EvidenceHardcodedBlock, DecisionBlocked))
+			result.DecisionKey = ComputeDecisionKey(displayNorm, "")
+			return result, nil
+		}
 		return classifyCompoundSplitError(result, displayNorm, evaluator, err)
 	}
 	effectiveCwd, suppressCwdEscalation := simpleLeadingAbsoluteCD(subCmds, req.Cwd)
@@ -239,6 +260,7 @@ func Classify(req ShellRequest, evaluator PolicyEvaluator) (*ClassifyResult, err
 // classifyCompoundSplitError handles the case where compound splitting fails.
 // Checks hardcoded rules, then restricting user rules, before falling back to fail-closed APPROVAL.
 func classifyCompoundSplitError(result *ClassifyResult, displayNorm string, evaluator PolicyEvaluator, splitErr error) (*ClassifyResult, error) {
+	result.Evidence.Merge(incompleteEvidence(EvidenceParseError))
 	if evaluator != nil {
 		classified := ClassificationNormalize(displayNorm)
 		candidates := []string{displayNorm, classified.Outer}
@@ -251,6 +273,7 @@ func classifyCompoundSplitError(result *ClassifyResult, displayNorm string, eval
 			if d, reason := evaluator.EvaluateHardcoded(candidate); d != "" {
 				result.Decision = d
 				result.Reason = reason
+				result.Evidence.Merge(NewAnalysisEvidence(AnalysisComplete, EvidenceHardcodedBlock, d))
 				result.DecisionKey = ComputeDecisionKey(displayNorm, "")
 				return result, nil
 			}
@@ -258,6 +281,8 @@ func classifyCompoundSplitError(result *ClassifyResult, displayNorm string, eval
 		// A user rule can restrict an unparseable command but not vouch for it:
 		// an allow pattern matching one fragment says nothing about the rest of
 		// a string that could not be split into commands.
+		var userDecision Decision
+		var userReason string
 		for _, candidate := range candidates {
 			if candidate == "" {
 				continue
@@ -265,11 +290,17 @@ func classifyCompoundSplitError(result *ClassifyResult, displayNorm string, eval
 			basename := extractBasename(candidate)
 			sanitized := SanitizeForClassification(candidate, KnownSafeVerbs[basename])
 			if d, reason := evaluator.EvaluateUserRules(sanitized); d != "" && d != DecisionSafe {
-				result.Decision = d
-				result.Reason = reason
-				result.DecisionKey = ComputeDecisionKey(displayNorm, "")
-				return result, nil
+				if DecisionSeverity(d) > DecisionSeverity(userDecision) {
+					userDecision, userReason = d, reason
+				}
 			}
+		}
+		if userDecision != "" {
+			result.Decision = userDecision
+			result.Reason = userReason
+			result.Evidence.Merge(completedEvidence(EvidenceUserPolicy))
+			result.DecisionKey = ComputeDecisionKey(displayNorm, "")
+			return result, nil
 		}
 	}
 	if hasCriticalIncompleteAnalysisIndicator(displayNorm, evaluator) {
@@ -277,8 +308,9 @@ func classifyCompoundSplitError(result *ClassifyResult, displayNorm string, eval
 		result.Reason = fmt.Sprintf("compound split error with critical indicators (approval required): %v", splitErr)
 		result.FailClosed = true
 	} else {
-		result.Decision = DecisionCaution
-		result.Reason = fmt.Sprintf("compound split error without critical indicators (logged only): %v", splitErr)
+		result.Decision = DecisionApproval
+		result.Reason = fmt.Sprintf("compound split error without critical indicators (approval required): %v", splitErr)
+		result.FailClosed = true
 	}
 	result.DecisionKey = ComputeDecisionKey(displayNorm, "")
 	return result, nil
@@ -317,6 +349,9 @@ func classifyAllSubCommands(result *ClassifyResult, subCmds []string, evaluator 
 	}
 
 	result.Decision = overallDecision
+	if overallDecision == DecisionSafe && result.Evidence.Status == AnalysisUnknownSimple {
+		overallReason = UnknownCommandFallbackReason
+	}
 	result.Reason = overallReason
 	result.RuleID = overallRuleID
 
@@ -325,6 +360,7 @@ func classifyAllSubCommands(result *ClassifyResult, subCmds []string, evaluator 
 
 // mergeSubCommandFlags merges boolean flags and inline bodies from a sub-command into the overall result.
 func mergeSubCommandFlags(result *ClassifyResult, sub *SubCommandResult) {
+	result.Evidence.Merge(sub.Evidence)
 	if sub.TagOverrideEnforced {
 		result.TagOverrideEnforced = true
 	}
@@ -491,6 +527,7 @@ func isTrustedWorkspace(target string) bool {
 
 func applyCompoundPolicyMatch(result *ClassifyResult, pr policyResult) {
 	result.DryRunMatches = pr.dryRunMatches
+	result.Evidence.Merge(pr.evidence)
 	if pr.tagOverrideEnforced {
 		result.TagOverrideEnforced = true
 	}
@@ -510,8 +547,9 @@ func applyCompoundPolicyMatch(result *ClassifyResult, pr policyResult) {
 }
 
 // classifySubCommand runs the per-sub-command pipeline (steps 4-11).
-func classifySubCommand(subCmd string, evaluator PolicyEvaluator, cwd string, p *URLPolicy) SubCommandResult {
-	sub := SubCommandResult{Command: subCmd}
+func classifySubCommand(subCmd string, evaluator PolicyEvaluator, cwd string, p *URLPolicy) (sub SubCommandResult) {
+	sub = SubCommandResult{Command: subCmd, Evidence: executableEvidence(subCmd)}
+	defer func() { sub.finalizeEvidence() }()
 	var rawPolicyMatch *policyResult
 
 	// Pre-normalization rule checks: tokenization can treat backslashes as escape
@@ -521,6 +559,7 @@ func classifySubCommand(subCmd string, evaluator PolicyEvaluator, cwd string, p 
 		if d, reason := evaluator.EvaluateHardcoded(subCmd); d != "" {
 			sub.Decision = d
 			sub.Reason = reason
+			sub.Evidence.Merge(NewAnalysisEvidence(AnalysisComplete, EvidenceHardcodedBlock, d))
 			return sub
 		}
 
@@ -536,14 +575,17 @@ func classifySubCommand(subCmd string, evaluator PolicyEvaluator, cwd string, p 
 	if IsFuseTestClassify(subCmd) {
 		sub.Decision = DecisionSafe
 		sub.Reason = "fuse test classify payload is inert"
+		sub.Evidence.Merge(completedEvidence(EvidenceKnownSafe))
 		return sub
 	}
 
 	// Step 4a: Classification normalize.
 	classified := ClassificationNormalize(subCmd)
+	sub.Evidence.Merge(classified.Evidence)
 	fileInspection := inspectReferencedFile(subCmd, cwd)
 	if fileInspection != nil {
 		sub.FileHash = fileInspection.Hash
+		sub.Evidence.Merge(fileInspectionEvidence(fileInspection))
 	}
 
 	// Fail-closed: if inner command extraction failed, force APPROVAL.
@@ -551,6 +593,7 @@ func classifySubCommand(subCmd string, evaluator PolicyEvaluator, cwd string, p 
 	if classified.ExtractionFailed {
 		sub.Decision = DecisionApproval
 		sub.Reason = "inner command extraction failed (fail-closed)"
+		sub.Evidence.Merge(incompleteEvidence(EvidenceWrapperIncomplete))
 		sub.FailClosed = true
 		return sub
 	}
@@ -560,6 +603,7 @@ func classifySubCommand(subCmd string, evaluator PolicyEvaluator, cwd string, p 
 
 	if rawPolicyMatch != nil {
 		sub.DryRunMatches = append(sub.DryRunMatches, rawPolicyMatch.dryRunMatches...)
+		sub.Evidence.Merge(rawPolicyMatch.evidence)
 		if rawPolicyMatch.tagOverrideEnforced {
 			sub.TagOverrideEnforced = true
 		}
@@ -571,7 +615,7 @@ func classifySubCommand(subCmd string, evaluator PolicyEvaluator, cwd string, p 
 			sub.Reason = rawPolicyMatch.reason
 			sub.RuleID = rawPolicyMatch.ruleID
 			sub.TagOverrideEnforced = rawPolicyMatch.tagOverrideEnforced
-			sub.FailClosed = rawPolicyMatch.failClosed
+			sub.FailClosed = sub.FailClosed || rawPolicyMatch.failClosed
 		}
 	}
 
@@ -586,6 +630,9 @@ func classifySubCommand(subCmd string, evaluator PolicyEvaluator, cwd string, p 
 
 	// URL inspection: scan command and extracted inline bodies for URLs (SEC-006).
 	applyURLInspection(&sub, subCmd, sub.InlineBody, p)
+	if uninspectedExplicitPath(subCmd, classified.Outer, sub.Evidence, fileInspection) {
+		sub.Evidence.Merge(incompleteEvidence(EvidenceInspectionUnavailable))
+	}
 
 	return sub
 }
@@ -612,6 +659,10 @@ func classifyAllNormalizedCommands(sub *SubCommandResult, classified ClassifiedC
 			currentInspection = fileInspection
 		}
 		classification := classifySingleCommand(cmd, evaluator, cwd, currentInspection)
+		if classification.evidence.Status == AnalysisUnknownSimple && isCompoundConstruct(cmd) {
+			classification.evidence = completedEvidence("")
+		}
+		sub.Evidence.Merge(classification.evidence)
 		combined := MaxDecision(bestDecision, classification.decision)
 		// Propagate the reason when the decision escalates, or when this is the
 		// first real classification we've seen — so callers can tell whether an
@@ -889,6 +940,7 @@ func applyInlineClassification(sub *SubCommandResult, subCmd string, evaluator P
 	inlineResult := classifyInlineBodies(subCmd, evaluator, cwd)
 	sub.InlineBody = inlineResult.body
 	sub.ExtractionIncomplete = !inlineResult.complete
+	sub.Evidence.Merge(inlineResult.evidence)
 	sub.DryRunMatches = append(sub.DryRunMatches, inlineResult.dryRunMatches...)
 	if inlineResult.tagOverrideEnforced {
 		sub.TagOverrideEnforced = true
@@ -914,14 +966,18 @@ func applyInlineClassification(sub *SubCommandResult, subCmd string, evaluator P
 			sub.RuleID = ""
 		}
 	}
+	if !inlineResult.complete {
+		sub.Evidence.Merge(incompleteEvidence(EvidenceInlineIncomplete))
+	}
 	if !inlineResult.complete && DecisionSeverity(sub.Decision) < DecisionSeverity(DecisionApproval) {
 		if hasCriticalIncompleteAnalysisIndicator(subCmd+"\n"+inlineResult.body, evaluator) {
 			sub.Decision = DecisionApproval
 			sub.Reason = "inline script extraction incomplete with critical indicators (approval required)"
 			sub.FailClosed = true
 		} else {
-			sub.Decision = DecisionCaution
-			sub.Reason = "inline script extraction incomplete without critical indicators (logged only)"
+			sub.Decision = DecisionApproval
+			sub.Reason = "inline script extraction incomplete without critical indicators (approval required)"
+			sub.FailClosed = true
 		}
 		sub.RuleID = ""
 	}
@@ -947,6 +1003,9 @@ func hasCriticalIncompleteAnalysisIndicator(text string, evaluator PolicyEvaluat
 // applyURLInspection scans the command and inline body for URL-based threats.
 func applyURLInspection(sub *SubCommandResult, cmd, inlineBody string, p *URLPolicy) {
 	escalate := func(d Decision, r string) {
+		if d == DecisionBlocked {
+			sub.Evidence.Merge(NewAnalysisEvidence(AnalysisComplete, EvidenceHardcodedBlock, DecisionBlocked))
+		}
 		combined := MaxDecision(sub.Decision, d)
 		if combined != sub.Decision {
 			sub.Decision = combined
@@ -1038,6 +1097,7 @@ func shouldInspectInlineURLLine(line string) bool {
 }
 
 type commandClassificationResult struct {
+	evidence            AnalysisEvidence
 	decision            Decision
 	reason              string
 	ruleID              string
@@ -1064,6 +1124,7 @@ func classifySingleCommand(cmd string, evaluator PolicyEvaluator, cwd string, fi
 				decision:   tofuD,
 				reason:     tofuR,
 				failClosed: tofuD == DecisionApproval,
+				evidence:   incompleteEvidence(EvidenceBinaryIdentity),
 			}
 		}
 	}
@@ -1080,6 +1141,7 @@ func classifySingleCommand(cmd string, evaluator PolicyEvaluator, cwd string, fi
 	if evaluator != nil {
 		pr := evaluatePolicyRules(cmd, sanitized, evaluator, fileInspection, dryRunMatches)
 		if pr.matched {
+			pr.evidence.Merge(fileInspectionEvidence(fileInspection))
 			return commandClassificationResult{
 				decision:            pr.decision,
 				reason:              pr.reason,
@@ -1087,13 +1149,16 @@ func classifySingleCommand(cmd string, evaluator PolicyEvaluator, cwd string, fi
 				dryRunMatches:       pr.dryRunMatches,
 				tagOverrideEnforced: pr.tagOverrideEnforced,
 				failClosed:          pr.failClosed,
+				evidence:            pr.evidence,
 			}
 		}
 		dryRunMatches = pr.dryRunMatches
 	}
 
 	// Layer 4-6 and inline fallbacks.
-	return classifyFallbackLayers(cmd, basename, evaluator, fileInspection, inlineDecision, inlineReason, dryRunMatches)
+	fallback := classifyFallbackLayers(cmd, basename, evaluator, fileInspection, inlineDecision, inlineReason, dryRunMatches)
+	fallback.evidence.Merge(fileInspectionEvidence(fileInspection))
+	return fallback
 }
 
 func resolveCommandPath(cmd, cwd string) (string, bool) {
@@ -1130,13 +1195,25 @@ func resolveExecutablePath(path, cwd string) (string, bool) {
 // inspectReferencedFile detects and inspects a file referenced in the command.
 func inspectReferencedFile(cmd, cwd string) *FileInspection {
 	refFile := DetectReferencedFile(cmd)
+	if executable := explicitExecutablePath(cmd); executable != "" {
+		if refFile == "" && workspaceExecutable(executable, cwd) {
+			refFile = executable
+		}
+		if refFile == executable && !workspaceExecutable(executable, cwd) && filepath.Ext(executable) == "" &&
+			knownExecutableCommand(ClassificationNormalize(cmd).Outer) {
+			refFile = ""
+		}
+	}
 	if refFile == "" {
 		return nil
 	}
 	resolvedPath := resolvePath(refFile, cwd)
 	inspection, err := InspectFile(resolvedPath, DefaultMaxBytes)
 	if err != nil {
-		return nil
+		return &FileInspection{
+			Path: resolvedPath, Exists: true, Decision: DecisionApproval, Reason: "file inspection unavailable",
+			Evidence: incompleteEvidence(EvidenceInspectionUnavailable),
+		}
 	}
 	return inspection
 }
@@ -1146,6 +1223,7 @@ func inspectReferencedFile(cmd, cwd string) *FileInspection {
 // The dryRunMatches slice may be updated with new matches.
 // policyResult holds the outcome of evaluating policy rules against a command.
 type policyResult struct {
+	evidence            AnalysisEvidence
 	decision            Decision
 	reason              string
 	ruleID              string
@@ -1163,17 +1241,17 @@ func evaluatePolicyRules(
 ) policyResult {
 	// Hardcoded rules must see the unsanitized normalized command.
 	if d, reason := evaluator.EvaluateHardcoded(cmd); d != "" {
-		return policyResult{decision: d, reason: reason, matched: true}
+		return policyResult{decision: d, reason: reason, matched: true, evidence: NewAnalysisEvidence(AnalysisComplete, EvidenceHardcodedBlock, d)}
 	}
 
 	// Layer 2: User policy rules.
 	if d, reason := evaluator.EvaluateUserRules(sanitized); d != "" {
-		return policyResult{decision: d, reason: reason, matched: true}
+		return policyResult{decision: d, reason: reason, matched: true, evidence: completedEvidence(EvidenceUserPolicy)}
 	}
 
 	// Layer 2.5: Safe build directory cleanup.
 	if IsSafeBuildCleanup(cmd) {
-		return policyResult{decision: DecisionSafe, reason: "safe build directory cleanup", matched: true}
+		return policyResult{decision: DecisionSafe, reason: "safe build directory cleanup", matched: true, evidence: completedEvidence(EvidenceKnownSafe)}
 	}
 
 	// Layer 3: Built-in preset rules.
@@ -1185,12 +1263,12 @@ func evaluatePolicyRules(
 				return policyResult{
 					decision: fileInspection.Decision, reason: fileInspection.Reason,
 					dryRunMatches: dryRunMatches, tagOverrideEnforced: match.TagOverrideEnforced,
-					failClosed: inspectionIsFailClosed(fileInspection), matched: true,
+					failClosed: inspectionIsFailClosed(fileInspection), matched: true, evidence: fileInspectionEvidence(fileInspection),
 				}
 			}
 			return policyResult{
 				decision: match.Decision, reason: match.Reason, ruleID: match.RuleID,
-				dryRunMatches: dryRunMatches, tagOverrideEnforced: match.TagOverrideEnforced, matched: true,
+				dryRunMatches: dryRunMatches, tagOverrideEnforced: match.TagOverrideEnforced, matched: true, evidence: completedEvidence(EvidenceBuiltinRule),
 			}
 		}
 	}
@@ -1208,25 +1286,37 @@ func classifyFallbackLayers(
 	dryRunMatches []BuiltinMatch,
 ) commandClassificationResult {
 	if hasNonASCII(basename) {
-		return commandClassificationResult{decision: DecisionApproval, reason: NonASCIIExecutableReason, dryRunMatches: dryRunMatches}
+		return commandClassificationResult{
+			decision: DecisionApproval, reason: NonASCIIExecutableReason, dryRunMatches: dryRunMatches,
+			evidence: completedEvidence(EvidenceKnownRisk),
+		}
 	}
 
 	// Layer 4: Unconditional safe commands.
 	if IsUnconditionalSafe(basename) || IsUnconditionalSafeCmd(cmd) {
-		return commandClassificationResult{decision: DecisionSafe, reason: UnconditionallySafeReason, dryRunMatches: dryRunMatches}
+		return commandClassificationResult{
+			decision: DecisionSafe, reason: UnconditionallySafeReason, dryRunMatches: dryRunMatches,
+			evidence: completedEvidence(EvidenceKnownSafe),
+		}
 	}
 
 	if isConfiguredJustSafe(strings.Fields(cmd), evaluator) {
-		return commandClassificationResult{decision: DecisionSafe, reason: ConditionallySafeReason, dryRunMatches: dryRunMatches}
+		return commandClassificationResult{
+			decision: DecisionSafe, reason: ConditionallySafeReason, dryRunMatches: dryRunMatches,
+			evidence: completedEvidence(EvidenceKnownSafe),
+		}
 	}
 
 	// Layer 5: Conditionally safe commands.
 	if IsConditionallySafe(basename, cmd) {
-		return commandClassificationResult{decision: DecisionSafe, reason: ConditionallySafeReason, dryRunMatches: dryRunMatches}
+		return commandClassificationResult{
+			decision: DecisionSafe, reason: ConditionallySafeReason, dryRunMatches: dryRunMatches,
+			evidence: completedEvidence(EvidenceKnownSafe),
+		}
 	}
 
 	if reason, ok := KnownUnsafeInspectionVariant(basename, cmd); ok {
-		return commandClassificationResult{decision: DecisionCaution, reason: reason, dryRunMatches: dryRunMatches}
+		return commandClassificationResult{decision: DecisionCaution, reason: reason, dryRunMatches: dryRunMatches, evidence: completedEvidence(EvidenceKnownRisk)}
 	}
 
 	// Layer 6: File inspection result (if applicable).
@@ -1236,21 +1326,31 @@ func classifyFallbackLayers(
 			reason:        fileInspection.Reason,
 			dryRunMatches: dryRunMatches,
 			failClosed:    inspectionIsFailClosed(fileInspection),
+			evidence:      fileInspectionEvidence(fileInspection),
 		}
 	}
 
 	// Check inline script detection result (deferred from step 5).
 	if inlineDecision != "" {
-		return commandClassificationResult{decision: inlineDecision, reason: inlineReason, dryRunMatches: dryRunMatches}
+		return commandClassificationResult{
+			decision: inlineDecision, reason: inlineReason, dryRunMatches: dryRunMatches,
+			evidence: completedEvidence(EvidenceKnownRisk),
+		}
 	}
 
 	// Check for explicitly safe inline patterns (e.g., python -c with safe imports).
 	if isSafePythonInline(cmd) {
-		return commandClassificationResult{decision: DecisionSafe, reason: "safe Python inline (read-only modules)", dryRunMatches: dryRunMatches}
+		return commandClassificationResult{
+			decision: DecisionSafe, reason: "safe Python inline (read-only modules)", dryRunMatches: dryRunMatches,
+			evidence: completedEvidence(EvidenceKnownSafe),
+		}
 	}
 
 	// Fallback: SAFE for unknown commands (preserves the default-safe contract).
-	return commandClassificationResult{decision: DecisionSafe, reason: UnknownCommandFallbackReason, dryRunMatches: dryRunMatches}
+	return commandClassificationResult{
+		decision: DecisionSafe, reason: UnknownCommandFallbackReason, dryRunMatches: dryRunMatches,
+		evidence: NewAnalysisEvidence(AnalysisUnknownSimple, EvidenceUnknownCommand, DecisionSafe),
+	}
 }
 
 func hasNonASCII(s string) bool {
@@ -1562,6 +1662,7 @@ func resolvePath(path, cwd string) string {
 
 // inlineBodiesResult holds the full result from inline body classification.
 type inlineBodiesResult struct {
+	evidence            AnalysisEvidence
 	decision            Decision
 	reason              string
 	body                string
@@ -1579,7 +1680,7 @@ func classifyInlineBodies(cmd string, evaluator PolicyEvaluator, cwd string) inl
 
 func classifyInlineBodiesRecursive(cmd string, evaluator PolicyEvaluator, cwd string, depth int) inlineBodiesResult {
 	if depth >= maxRecursionDepth {
-		return inlineBodiesResult{complete: false} // depth exhausted → incomplete
+		return inlineBodiesResult{complete: false, evidence: incompleteEvidence(EvidenceBudgetExhausted)}
 	}
 
 	heredocBody, heredocComplete := extractHeredocBody(cmd)
@@ -1614,6 +1715,7 @@ func classifyInlineBodiesRecursive(cmd string, evaluator PolicyEvaluator, cwd st
 	allBodies = append(allBodies, acc.nestedBodies...)
 
 	return inlineBodiesResult{
+		evidence:            acc.evidence,
 		decision:            acc.bestDecision,
 		reason:              acc.bestReason,
 		body:                strings.Join(allBodies, "\n---\n"),
@@ -1626,6 +1728,7 @@ func classifyInlineBodiesRecursive(cmd string, evaluator PolicyEvaluator, cwd st
 
 // inlineAccumulator tracks the most restrictive decision across inline body classifications.
 type inlineAccumulator struct {
+	evidence            AnalysisEvidence
 	bestDecision        Decision
 	bestReason          string
 	complete            bool
@@ -1644,6 +1747,7 @@ func (a *inlineAccumulator) update(d Decision, reason string) {
 
 func (a *inlineAccumulator) applyResult(r extractedSubCommandResult, label string) {
 	a.update(r.decision, label+": "+r.reason)
+	a.evidence.Merge(r.evidence)
 	a.dryRunMatches = append(a.dryRunMatches, r.dryRunMatches...)
 	if r.tagOverrideEnforced {
 		a.tagOverrideEnforced = true
@@ -1656,7 +1760,8 @@ func (a *inlineAccumulator) applyResult(r extractedSubCommandResult, label strin
 func (a *inlineAccumulator) classifyHeredocBody(body string, evaluator PolicyEvaluator, cwd string, depth int) {
 	subCmds, err := SplitCompoundCommand(body)
 	if err != nil {
-		a.complete = false // parse failure → incomplete extraction (SEC-009 fail-closed)
+		a.complete = false // parse failure → incomplete extraction
+		a.evidence.Merge(incompleteEvidence(EvidenceParseError))
 		r := classifyExtractedSubCommand(body, evaluator, cwd)
 		a.applyResult(r, "inline heredoc")
 		return
@@ -1671,6 +1776,7 @@ func (a *inlineAccumulator) classifyExtractedCmd(cmd, label string, evaluator Po
 	a.applyResult(r, label)
 
 	nested := classifyInlineBodiesRecursive(cmd, evaluator, cwd, depth+1)
+	a.evidence.Merge(nested.evidence)
 	if !nested.complete {
 		a.complete = false
 	}
@@ -1695,6 +1801,7 @@ func (a *inlineAccumulator) classifyExtractedCmd(cmd, label string, evaluator Po
 // handled by the caller via classifyInlineBodiesRecursive).
 // extractedSubCommandResult holds the full result from classifying an extracted inline command.
 type extractedSubCommandResult struct {
+	evidence            AnalysisEvidence
 	decision            Decision
 	reason              string
 	failClosed          bool
@@ -1703,6 +1810,31 @@ type extractedSubCommandResult struct {
 }
 
 func classifyExtractedSubCommand(subCmd string, evaluator PolicyEvaluator, cwd string) extractedSubCommandResult {
+	parts, err := SplitCompoundCommand(subCmd)
+	if err != nil {
+		result := classifyExtractedSingle(subCmd, evaluator, cwd)
+		result.evidence.Merge(incompleteEvidence(EvidenceParseError))
+		return result
+	}
+	if len(parts) == 1 {
+		return classifyExtractedSingle(subCmd, evaluator, cwd)
+	}
+	result := extractedSubCommandResult{decision: DecisionSafe, reason: "all extracted commands safe", evidence: completedEvidence("")}
+	for _, part := range parts {
+		partEvaluator := evaluator
+		if evaluator != nil && isCompoundConstruct(part) {
+			partEvaluator = restrictOnlyEvaluator{evaluator}
+		}
+		child := classifyExtractedSingle(part, partEvaluator, cwd)
+		mergeClassificationInto(&result, commandClassificationResult{
+			decision: child.decision, reason: child.reason, evidence: child.evidence,
+			failClosed: child.failClosed, dryRunMatches: child.dryRunMatches, tagOverrideEnforced: child.tagOverrideEnforced,
+		})
+	}
+	return result
+}
+
+func classifyExtractedSingle(subCmd string, evaluator PolicyEvaluator, cwd string) extractedSubCommandResult {
 	classified := ClassificationNormalize(subCmd)
 
 	if classified.ExtractionFailed {
@@ -1710,27 +1842,42 @@ func classifyExtractedSubCommand(subCmd string, evaluator PolicyEvaluator, cwd s
 			decision:   DecisionApproval,
 			reason:     "inline command extraction failed (fail-closed)",
 			failClosed: true,
+			evidence:   incompleteEvidence(EvidenceWrapperIncomplete),
 		}
 	}
 
 	allCmds := []string{classified.Outer}
 	allCmds = append(allCmds, classified.Inner...)
 
-	result := extractedSubCommandResult{decision: DecisionSafe, reason: "default safe"}
-	for _, cmd := range allCmds {
+	result := extractedSubCommandResult{decision: DecisionSafe, reason: "default safe", evidence: classified.Evidence}
+	fileInspection := inspectReferencedFile(subCmd, cwd)
+	result.evidence.Merge(fileInspectionEvidence(fileInspection))
+	for i, cmd := range allCmds {
 		if cmd == "" {
 			continue
 		}
-		mergeClassificationInto(&result, classifySingleCommand(cmd, evaluator, cwd, nil))
+		var currentInspection *FileInspection
+		if i == 0 {
+			currentInspection = fileInspection
+		}
+		classification := classifySingleCommand(cmd, evaluator, cwd, currentInspection)
+		if classification.evidence.Status == AnalysisUnknownSimple && isCompoundConstruct(cmd) {
+			classification.evidence = completedEvidence("")
+		}
+		mergeClassificationInto(&result, classification)
 	}
 
 	applyExtractedEscalations(&result, subCmd, classified)
+	if uninspectedExplicitPath(subCmd, classified.Outer, result.evidence, fileInspection) {
+		result.evidence.Merge(incompleteEvidence(EvidenceInspectionUnavailable))
+	}
 	return result
 }
 
 // mergeClassificationInto folds a single-command classification into an
 // accumulated extracted sub-command result, taking the most restrictive decision.
 func mergeClassificationInto(result *extractedSubCommandResult, c commandClassificationResult) {
+	result.evidence.Merge(c.evidence)
 	if combined := MaxDecision(result.decision, c.decision); combined != result.decision {
 		result.decision = combined
 		result.reason = c.reason

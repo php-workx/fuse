@@ -300,6 +300,10 @@ func executeCodexShellCommand(ctx context.Context, command, cwd, sessionID strin
 		return "", "", 1, err
 	}
 	cfg, evaluator := snapshot.Config, snapshot.Evaluator
+	cwd, cwdErr := resolveExecutionCwd(cwd)
+	if cwdErr != nil {
+		return "", "", 1, cwdErr
+	}
 
 	req := core.ShellRequest{
 		RawCommand: command,
@@ -456,7 +460,7 @@ func handleCodexApproval(
 		return "", mgrErr
 	}
 	return mgr.RequestApproval(ctx, approve.ApprovalRequest{
-		DecisionKey:    result.DecisionKey,
+		DecisionKey:    result.ApprovalDecisionKey(),
 		Command:        command,
 		Reason:         result.Reason,
 		SessionID:      sessionID,

@@ -23,6 +23,9 @@ type Approval struct {
 	ExpiresAt   *string
 }
 
+const insertApprovalSQL = `INSERT INTO approvals (id, decision_key, decision, scope, session_id, hmac, expires_at)
+ VALUES (?, ?, ?, ?, ?, ?, ?)`
+
 // CreateApproval inserts a new approval record.
 func (d *DB) CreateApproval(id, decisionKey, decision, scope, sessionID, hmac string, expiresAt *time.Time) error {
 	var expiresAtStr *string
@@ -31,10 +34,7 @@ func (d *DB) CreateApproval(id, decisionKey, decision, scope, sessionID, hmac st
 		expiresAtStr = &s
 	}
 
-	_, err := d.db.Exec(`
-		INSERT INTO approvals (id, decision_key, decision, scope, session_id, hmac, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, id, decisionKey, decision, scope, sessionID, hmac, expiresAtStr)
+	_, err := d.db.Exec(insertApprovalSQL, id, decisionKey, decision, scope, sessionID, hmac, expiresAtStr)
 	if err != nil {
 		return fmt.Errorf("create approval: %w", err)
 	}

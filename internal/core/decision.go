@@ -68,6 +68,7 @@ type ClassifiedCommand struct {
 	EscalateClassification bool
 	ExtractionFailed       bool
 	SensitiveEnvAssignment bool // true when a security-sensitive env var assignment was detected and stripped
+	Evidence               AnalysisEvidence
 }
 
 // ComputeDecisionKey produces a SHA-256 hash used for approval record lookup.

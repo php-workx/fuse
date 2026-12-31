@@ -1,6 +1,8 @@
 package db
 
 import (
+	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -135,5 +137,73 @@ func TestDeleteApproval(t *testing.T) {
 	// Delete non-existent should error.
 	if err := d.DeleteApproval("nonexistent"); err == nil {
 		t.Error("expected error for non-existent approval")
+	}
+}
+
+func TestCreateApprovalForPendingRollsBackOnInsertFailure(t *testing.T) {
+	d := openTestDB(t)
+	req := PendingRequest{ID: "pending-fixture", DecisionKey: "fixture-key", SessionID: "session", Source: "hook", Command: "fixture"}
+	if err := d.InsertPendingRequest(req); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CreateApproval("conflict", "other-key", "APPROVAL", "once", "session", "hmac", nil); err != nil {
+		t.Fatal(err)
+	}
+	grant := Approval{ID: "conflict", DecisionKey: req.DecisionKey, Decision: "APPROVAL", Scope: "once", SessionID: req.SessionID, HMAC: "hmac"}
+	if err := d.CreateApprovalForPending(req.ID, grant); err == nil {
+		t.Fatal("duplicate record insert unexpectedly succeeded")
+	}
+	pending, err := d.ListPendingRequests()
+	if err != nil || len(pending) != 1 || pending[0].ID != req.ID {
+		t.Fatalf("pending claim not rolled back: %+v %v", pending, err)
+	}
+	grant.ID = "new-grant"
+	if err := d.CreateApprovalForPending(req.ID, grant); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CreateApprovalForPending(req.ID, Approval{ID: "later-grant", DecisionKey: req.DecisionKey, Decision: "APPROVAL", Scope: "once", SessionID: req.SessionID, HMAC: "hmac"}); err == nil {
+		t.Fatal("stale pending request accepted")
+	}
+}
+
+func TestCreateApprovalForPendingConcurrentClaim(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "approval.db")
+	first, err := OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	req := PendingRequest{ID: "pending-fixture", DecisionKey: "fixture-key", SessionID: "session", Source: "hook", Command: "fixture"}
+	if err := first.InsertPendingRequest(req); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for i, d := range []*DB{first, second} {
+		go func() {
+			<-start
+			results <- d.CreateApprovalForPending(req.ID, Approval{ID: fmt.Sprintf("grant-%d", i), DecisionKey: req.DecisionKey, Decision: "APPROVAL", Scope: "once", SessionID: req.SessionID, HMAC: "hmac"})
+		}()
+	}
+	close(start)
+	successes := 0
+	for range 2 {
+		if err := <-results; err == nil {
+			successes++
+		}
+	}
+	if successes != 1 {
+		t.Fatalf("successful claims = %d, want 1", successes)
+	}
+	if grant, err := first.ConsumeApproval(req.DecisionKey, req.SessionID); err != nil || grant == nil {
+		t.Fatalf("missing single grant: %+v %v", grant, err)
+	}
+	if grant, err := second.ConsumeApproval(req.DecisionKey, req.SessionID); err != nil || grant != nil {
+		t.Fatalf("second grant persisted: %+v %v", grant, err)
 	}
 }

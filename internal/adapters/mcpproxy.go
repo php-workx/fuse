@@ -343,6 +343,11 @@ func interceptToolCall(msg jsonRPCMessage, dryRun bool) (bool, jsonRPCMessage, e
 	case core.DecisionBlocked:
 		return false, jsonRPCErrorResponse(msg["id"], -32000, fmt.Sprintf("fuse blocked MCP tool %s: %s", boundForAgent(name), boundForAgent(result.Reason))), nil
 	case core.DecisionApproval:
+		// The proxy does not yet carry a stable downstream identity through this
+		// call path. Never grant incomplete analysis against a generic tool key.
+		if result.HasIncompleteAnalysis() {
+			return false, jsonRPCErrorResponse(msg["id"], -32000, "MCP argument analysis incomplete; exact approval context unavailable"), nil
+		}
 		approved, err := requestMCPApproval(name, arguments, result.Reason)
 		if err != nil {
 			return false, jsonRPCErrorResponse(msg["id"], -32000, err.Error()), nil

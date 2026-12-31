@@ -178,3 +178,30 @@ llm_judge: {mode: '', provider: '', timeout: '', upgrade_threshold: 0, downgrade
 		t.Fatalf("unexpected legacy config: %+v", cfg.LLMJudge)
 	}
 }
+
+func TestUnknownCommandPolicyConfig(t *testing.T) {
+	for _, tc := range []struct{ config, want string }{
+		{"profile: strict", "approve"},
+		{"profile: balanced", "allow"},
+		{"profile: relaxed", "allow"},
+		{"profile: custom", "allow"},
+		{"profile: strict\nunknown_command_policy: allow", "allow"},
+		{"unknown_command_policy: LOG", "log"},
+		{"unknown_command_policy: approve", "approve"},
+	} {
+		t.Run(tc.config, func(t *testing.T) {
+			cfg, err := LoadConfig(writeConfigFixture(t, tc.config))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.UnknownCommandPolicy != tc.want {
+				t.Fatalf("got %q want %q", cfg.UnknownCommandPolicy, tc.want)
+			}
+		})
+	}
+	for _, invalid := range []string{"unknown_command_policy: prompt", "unknown_command_policy: null", "unknown_command_policy: true"} {
+		if _, err := LoadConfig(writeConfigFixture(t, invalid)); err == nil {
+			t.Fatalf("accepted %s", invalid)
+		}
+	}
+}

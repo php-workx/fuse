@@ -54,6 +54,7 @@ func printProfileSummary(cfg *config.Config) {
 	fmt.Printf("log_level: %s\n", cfg.LogLevel)
 	fmt.Printf("max_event_log_rows: %d\n", cfg.MaxEventLogRows)
 	fmt.Printf("caution_fallback: %s\n", cfg.CautionFallback)
+	fmt.Printf("unknown_command_policy: %s\n", cfg.UnknownCommandPolicy)
 	fmt.Printf("llm_judge.mode: %s\n", cfg.LLMJudge.Mode)
 	fmt.Printf("llm_judge.provider: %s\n", cfg.LLMJudge.Provider)
 	if cfg.LLMJudge.Model != "" {

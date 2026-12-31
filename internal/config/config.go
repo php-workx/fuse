@@ -19,14 +19,15 @@ const (
 
 // Config represents the fuse configuration from config.yaml.
 type Config struct {
-	Profile         string               `yaml:"profile"`
-	LogLevel        string               `yaml:"log_level"`
-	MaxEventLogRows int                  `yaml:"max_event_log_rows"`
-	MCPProxies      []MCPProxy           `yaml:"mcp_proxies"`
-	LLMJudge        LLMJudgeConfig       `yaml:"llm_judge"`
-	URLTrustPolicy  URLTrustPolicyConfig `yaml:"url_trust_policy"`
-	PolicyLKG       PolicyLKGConfig      `yaml:"policy_lkg"`
-	CautionFallback string               `yaml:"caution_fallback"`
+	Profile              string               `yaml:"profile"`
+	LogLevel             string               `yaml:"log_level"`
+	MaxEventLogRows      int                  `yaml:"max_event_log_rows"`
+	MCPProxies           []MCPProxy           `yaml:"mcp_proxies"`
+	LLMJudge             LLMJudgeConfig       `yaml:"llm_judge"`
+	URLTrustPolicy       URLTrustPolicyConfig `yaml:"url_trust_policy"`
+	PolicyLKG            PolicyLKGConfig      `yaml:"policy_lkg"`
+	CautionFallback      string               `yaml:"caution_fallback"`
+	UnknownCommandPolicy string               `yaml:"unknown_command_policy"`
 }
 
 // URLTrustPolicyConfig controls URL inspection behavior.
@@ -71,10 +72,11 @@ func DefaultConfig() *Config {
 func ProfileDefaults(profile string) *Config {
 	profile = normalizeProfile(profile)
 	cfg := &Config{
-		Profile:         profile,
-		LogLevel:        "warn",
-		MaxEventLogRows: 100000,
-		CautionFallback: "log",
+		Profile:              profile,
+		LogLevel:             "warn",
+		MaxEventLogRows:      100000,
+		CautionFallback:      "log",
+		UnknownCommandPolicy: "allow",
 		LLMJudge: LLMJudgeConfig{
 			Mode:               "off",
 			Provider:           "auto",
@@ -96,6 +98,7 @@ func ProfileDefaults(profile string) *Config {
 		cfg.LLMJudge.DowngradeThreshold = 0.9
 		cfg.LLMJudge.TriggerDecisions = []string{"caution", "approval"}
 	case ProfileStrict:
+		cfg.UnknownCommandPolicy = "approve"
 		cfg.LLMJudge.Mode = "active"
 		cfg.LLMJudge.TriggerDecisions = []string{"caution"}
 	case ProfileCustom:
@@ -162,6 +165,10 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 	cfg.Profile = profile
+	if err := validateUnknownCommandPolicy(raw); err != nil {
+		return nil, err
+	}
+	cfg.UnknownCommandPolicy = strings.ToLower(strings.TrimSpace(cfg.UnknownCommandPolicy))
 	if lkgErr := validatePolicyLKG(raw); lkgErr != nil {
 		return nil, lkgErr
 	}
@@ -259,4 +266,20 @@ func validatePolicyLKG(raw map[string]interface{}) error {
 		}
 	}
 	return nil
+}
+
+// Unknown command policy affects only literal unmatched shell commands.
+func validateUnknownCommandPolicy(raw map[string]interface{}) error {
+	value, exists := raw["unknown_command_policy"]
+	if !exists {
+		return nil
+	}
+	policy, ok := value.(string)
+	if ok {
+		switch strings.ToLower(strings.TrimSpace(policy)) {
+		case "allow", "log", "approve":
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid unknown_command_policy: must be %q, %q or %q", "allow", "log", "approve")
 }

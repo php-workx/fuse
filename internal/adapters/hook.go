@@ -185,6 +185,7 @@ func handleMCPTool(ctx context.Context, req HookRequest, stderr io.Writer, snaps
 
 	// LLM judge: get a second opinion on MCP tool classification.
 	mcpResult := classifyMCPToolCall(req.ToolName, args, snapshot.Evaluator, snapshot.URLs)
+	bindHookScopedApproval(mcpResult, req, mcpCommand, "mcp-hook")
 	mcpPromptCtx := judge.PromptContext{
 		Command:         mcpCommand,
 		Cwd:             req.Cwd,
@@ -279,6 +280,8 @@ func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, snap
 		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Classification error. Do not retry this exact command. Ask the user for guidance.")
 		return 2 // fail-closed
 	}
+
+	bindHookScopedApproval(result, req, input.Command, "hook")
 
 	// LLM judge: get a second opinion on the classification.
 	// Skip for tag-override-enforced results — policy overrides are authoritative.
@@ -376,7 +379,7 @@ func handleApproval(req HookRequest, result *core.ClassifyResult, verdict *judge
 	approvalCtx, approvalCancel := context.WithTimeout(context.Background(), timeout-2*time.Second)
 	defer approvalCancel()
 	decision, err := mgr.RequestApproval(approvalCtx, approve.ApprovalRequest{
-		DecisionKey:    result.DecisionKey,
+		DecisionKey:    result.ApprovalDecisionKey(),
 		Command:        extractCommandFromResult(result),
 		Reason:         result.Reason,
 		SessionID:      req.SessionID,

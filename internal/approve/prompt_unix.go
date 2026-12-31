@@ -27,6 +27,10 @@ var ttyMu sync.Mutex
 // (300s) because the DB poll continues after the prompt times out.
 // The ctx is checked in the polling loop; cancellation denies immediately.
 func PromptUser(ctx context.Context, command, reason string, hookMode, nonInteractive bool) (approved bool, scope string, err error) {
+	return promptUser(ctx, command, reason, hookMode, nonInteractive, false)
+}
+
+func promptUser(ctx context.Context, command, reason string, hookMode, nonInteractive, onceOnly bool) (approved bool, scope string, err error) {
 	// Fast path: non-interactive mode returns immediately without locking.
 	if nonInteractive || os.Getenv("FUSE_NON_INTERACTIVE") != "" {
 		return false, "", errNonInteractive
@@ -92,13 +96,16 @@ func PromptUser(ctx context.Context, command, reason string, hookMode, nonIntera
 	}
 
 	// Render the prompt and read the user's decision.
+	if onceOnly {
+		reason += " (approval once only)"
+	}
 	renderPrompt(tty, command, reason)
 	deadline := time.Now().Add(timeout)
-	return readApprovalDecision(ctx, tty, deadline, sigCh)
+	return readApprovalDecision(ctx, tty, deadline, sigCh, onceOnly)
 }
 
 // readApprovalDecision polls the TTY for the user's approve/deny decision.
-func readApprovalDecision(ctx context.Context, tty *os.File, deadline time.Time, sigCh <-chan os.Signal) (bool, string, error) {
+func readApprovalDecision(ctx context.Context, tty *os.File, deadline time.Time, sigCh <-chan os.Signal, onceOnly bool) (bool, string, error) {
 	buf := make([]byte, 1)
 
 	for {
@@ -137,6 +144,9 @@ func readApprovalDecision(ctx context.Context, tty *os.File, deadline time.Time,
 
 		switch ch {
 		case 'a', 'A', 'y', 'Y':
+			if onceOnly {
+				return true, "once", nil
+			}
 			fmt.Fprintf(tty, "\n  Approved. Select scope:\n")
 			fmt.Fprintf(tty, "    [o] once  |  [c] command  |  [s] session  |  [f] forever\n")
 			fmt.Fprintf(tty, "  > ")

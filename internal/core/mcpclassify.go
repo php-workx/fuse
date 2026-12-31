@@ -51,37 +51,36 @@ func ClassifyMCPTool(toolName string, args map[string]interface{}) Decision {
 }
 
 func ClassifyMCPToolWithURLPolicy(toolName string, args map[string]interface{}, p *URLPolicy) Decision {
+	decision, _ := AnalyzeMCPTool(toolName, args, p)
+	return decision
+}
+
+// AnalyzeMCPTool preserves mandatory URL blocks and incomplete argument evidence.
+func AnalyzeMCPTool(toolName string, args map[string]interface{}, p *URLPolicy) (Decision, AnalysisEvidence) {
 	actionName := normalizeMCPToolName(toolName)
-
-	// Layer 1: Tool name prefix matching.
 	nameDecision := classifyMCPByName(actionName)
-
-	// Layer 2: Argument content scanning.
 	argsDecision := DecisionSafe
-	if args != nil && !mcpReadOnlyExactTools[actionName] {
-		values, complete := flattenStringValues(args)
+	evidence := completedEvidence(EvidenceKnownRisk)
+	if nameDecision == DecisionSafe {
+		evidence = completedEvidence(EvidenceKnownSafe)
+	}
+	values, complete := flattenStringValues(args)
+	if !complete {
+		evidence.Merge(incompleteEvidence(EvidenceBudgetExhausted))
+	}
+	if !mcpReadOnlyExactTools[actionName] {
 		for _, v := range values {
 			if matchesDestructivePattern(v) {
 				argsDecision = DecisionApproval
 				break
 			}
 		}
-		// Depth exhaustion: incomplete extraction gets at least CAUTION.
-		if !complete && argsDecision == DecisionSafe {
-			argsDecision = DecisionCaution
-		}
 	}
-
-	// Layer 3: URL inspection in arguments (SEC-006).
-	urlDecision := DecisionSafe
-	if args != nil {
-		if d, _ := inspectURLsInArgs(args, p); d != "" {
-			urlDecision = d
-		}
+	urlDecision, _ := inspectURLValues(values, p)
+	if urlDecision == DecisionBlocked {
+		evidence.Merge(NewAnalysisEvidence(AnalysisComplete, EvidenceHardcodedBlock, DecisionBlocked))
 	}
-
-	// Most restrictive wins.
-	return MaxDecision(MaxDecision(nameDecision, argsDecision), urlDecision)
+	return MaxDecision(MaxDecision(MaxDecision(nameDecision, argsDecision), urlDecision), evidence.Floor()), evidence
 }
 
 // classifyMCPByName classifies an MCP tool by its name prefix.

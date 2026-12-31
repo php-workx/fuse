@@ -22,6 +22,10 @@ var ttyMu sync.Mutex
 // Returns the user's decision (approved bool), chosen scope, and any error.
 // hookMode: true = short prompt timeout (25s), false = 5min timeout.
 func PromptUser(ctx context.Context, command, reason string, hookMode, nonInteractive bool) (approved bool, scope string, err error) {
+	return promptUser(ctx, command, reason, hookMode, nonInteractive, false)
+}
+
+func promptUser(ctx context.Context, command, reason string, hookMode, nonInteractive, onceOnly bool) (approved bool, scope string, err error) {
 	// Fast path: non-interactive mode returns immediately without locking.
 	if nonInteractive || os.Getenv("FUSE_NON_INTERACTIVE") != "" {
 		return false, "", errNonInteractive
@@ -101,9 +105,12 @@ func PromptUser(ctx context.Context, command, reason string, hookMode, nonIntera
 	}
 
 	// Render the prompt and read the user's decision.
+	if onceOnly {
+		reason += " (approval once only)"
+	}
 	renderPrompt(conOut, command, reason)
 	deadline := time.Now().Add(timeout)
-	return readApprovalDecision(ctx, conIn, conOut, deadline, sigCh)
+	return readApprovalDecision(ctx, conIn, conOut, deadline, sigCh, onceOnly)
 }
 
 // openConsole opens CONIN$ and CONOUT$ for interactive prompts.
@@ -128,7 +135,7 @@ func openConsole(nonInteractive bool) (conIn, conOut *os.File, err error) {
 }
 
 // readApprovalDecision polls the console for the user's approve/deny decision.
-func readApprovalDecision(ctx context.Context, conIn, conOut *os.File, deadline time.Time, sigCh <-chan os.Signal) (bool, string, error) {
+func readApprovalDecision(ctx context.Context, conIn, conOut *os.File, deadline time.Time, sigCh <-chan os.Signal, onceOnly bool) (bool, string, error) {
 	inHandle := windows.Handle(conIn.Fd())
 	buf := make([]byte, 1)
 
@@ -175,6 +182,9 @@ func readApprovalDecision(ctx context.Context, conIn, conOut *os.File, deadline 
 
 		switch ch {
 		case 'a', 'A', 'y', 'Y':
+			if onceOnly {
+				return true, "once", nil
+			}
 			fmt.Fprintf(conOut, "\n  Approved. Select scope:\n")
 			fmt.Fprintf(conOut, "    [o] once  |  [c] command  |  [s] session  |  [f] forever\n")
 			fmt.Fprintf(conOut, "  > ")
