@@ -155,3 +155,120 @@ func TestWebRunRejectsInvalidOptionsAndPortConflict(t *testing.T) {
 		t.Fatal("pairing information printed for failed start")
 	}
 }
+
+func TestWebRunStopsOnTerminalEOFAndWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	reader := monitor.NewReader(filepath.Join(dir, "absent.db"), filepath.Join(dir, "absent.key"))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	opts := Options{Port: 0, NoOpen: true, Input: strings.NewReader("\n"), Output: &out, Reader: reader}
+	if err := Run(ctx, opts); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(out.String(), "\n")
+	if len(lines) < 6 || !strings.HasPrefix(lines[0], "Fuse console: http://127.0.0.1:") || lines[1] == lines[3] || !strings.HasPrefix(lines[3], "Pairing code: ") {
+		t.Fatal("EOF did not complete rotation lifecycle")
+	}
+	client := &http.Client{Timeout: time.Second}
+	defer client.CloseIdleConnections()
+	if res, err := client.Get(strings.TrimPrefix(lines[0], "Fuse console: ")); err == nil {
+		res.Body.Close()
+		t.Fatal("EOF left listener open")
+	}
+	// Fail output at launch, at initial pairing instructions, and at operator rotation.
+	// Use a real short writer that refuses further output after a bounded number of writes.
+	for _, allowed := range []int{0, 1, 2, 3} {
+		out := &limitedTerminalWriter{remaining: allowed}
+		opts.Output = out
+		opts.Input = strings.NewReader("\n")
+		if err := Run(ctx, opts); err == nil {
+			t.Fatalf("terminal failure after %d writes ignored", allowed)
+		}
+	}
+}
+
+type limitedTerminalWriter struct{ remaining int }
+
+func (w *limitedTerminalWriter) Write(p []byte) (int, error) {
+	if w.remaining == 0 {
+		return 0, io.ErrClosedPipe
+	}
+	w.remaining--
+	return len(p), nil
+}
+
+func TestWebLimitedListenerUnblocksAndReleasesSlots(t *testing.T) {
+	raw, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := newLimitedListener(raw, 1)
+	defer listener.Close()
+	dial := func() net.Conn {
+		t.Helper()
+		c, err := net.DialTimeout("tcp4", raw.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	client := dial()
+	defer client.Close()
+	first, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	secondClient := dial()
+	defer secondClient.Close()
+	accepted := make(chan net.Conn, 1)
+	failed := make(chan error, 1)
+	go func() {
+		c, e := listener.Accept()
+		if e != nil {
+			failed <- e
+			return
+		}
+		accepted <- c
+	}()
+	select {
+	case c := <-accepted:
+		c.Close()
+		t.Fatal("limit exceeded")
+	case e := <-failed:
+		t.Fatal(e)
+	case <-time.After(30 * time.Millisecond):
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Repeated Close must not release another slot.
+	_ = first.Close()
+	select {
+	case c := <-accepted:
+		defer c.Close()
+	case e := <-failed:
+		t.Fatal(e)
+	case <-time.After(time.Second):
+		t.Fatal("released slot not available")
+	}
+	go func() {
+		c, e := listener.Accept()
+		if c != nil {
+			c.Close()
+		}
+		failed <- e
+	}()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-failed:
+		if e == nil {
+			t.Fatal("accept succeeded after close")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("close stranded blocked accept")
+	}
+}

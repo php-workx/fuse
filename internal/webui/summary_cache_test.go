@@ -2,6 +2,8 @@ package webui
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -106,5 +108,53 @@ func TestSummaryCacheEvictsInactiveRangeAndRecovers(t *testing.T) {
 	got, err := cache.get(ctx, first, false)
 	if err != nil || got.Total != 1 || calls.Load() <= before {
 		t.Fatalf("evicted range did not reload: %+v %v", got, err)
+	}
+}
+
+func TestSummaryCacheReportsUnavailableAndRecoversRealState(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.db")
+	reader := monitor.NewReader(path, filepath.Join(dir, "key"))
+	if err := os.WriteFile(path, []byte("incomplete state"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cache := newSummaryCache(ctx, reader.Summary, nil)
+	now := time.Now()
+	w := db.ReadWindow{From: now.Add(-time.Hour), Until: now.Add(time.Hour)}
+	if result, err := cache.get(ctx, w, false); err == nil || result.Total != 0 {
+		t.Fatalf("invalid state %+v %v", result, err)
+	}
+	// A failed refresh must not be presented as a verified empty summary.
+	if _, err := cache.get(ctx, w, false); err == nil {
+		t.Fatal("failed cache returned empty success")
+	}
+	if _, err := cache.get(ctx, db.ReadWindow{}, false); err == nil {
+		t.Fatal("invalid range accepted")
+	}
+	canceled, stop := context.WithCancel(ctx)
+	stop()
+	if _, err := cache.get(canceled, w, false); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := db.OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if err := writer.LogEvent(&db.EventRecord{Command: "echo synthetic", Decision: "SAFE", Source: "hook"}); err != nil {
+		t.Fatal(err)
+	}
+	cache.reset()
+	if result, err := cache.get(ctx, w, false); err != nil || result.Total != 1 || result.Stale {
+		t.Fatalf("recovery %+v %v", result, err)
+	}
+	cache.close()
+	if _, err := cache.get(ctx, w, false); !errors.Is(err, errSummaryUnavailable) {
+		t.Fatal(err)
 	}
 }

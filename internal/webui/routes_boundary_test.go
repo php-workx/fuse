@@ -19,6 +19,23 @@ func TestWebRoutesRejectInvalidQueriesMethodsAndBodies(t *testing.T) {
 		status             int
 	}{
 		{"GET", "/api/v1/session?unknown=1", "", 400},
+		{"GET", "/api/v1/events?range=1h&range=24h", "", 400},
+		{"GET", "/api/v1/events?limit=", "", 400},
+		{"GET", "/api/v1/events?before=-1", "", 400},
+		{"GET", "/api/v1/events?limit=NaN", "", 400},
+		{"GET", "/api/v1/summary?from=2027-01-01T00:00:00Z", "", 400},
+		{"GET", "/api/v1/summary?from=bad&until=2027-01-01T00:00:00Z", "", 400},
+		{"GET", "/api/v1/summary?from=2027-01-01T00:00:00Z&until=bad", "", 400},
+		{"GET", "/api/v1/summary?from=2027-01-01T00:00:00Z&until=2027-01-02T00:00:00Z&range=1h", "", 400},
+		{"GET", "/api/v1/grants/item", "", 404},
+		{"GET", "/api/v1/stream", "", 503},
+		{"POST", "/api/v1/session/pair", "", 400},
+		{"POST", "/api/v1/session/pair", "[]", 400},
+		{"POST", "/api/v1/session/pair", `{"code":`, 400},
+		{"POST", "/api/v1/session/pair", `{"code":"invalid"`, 400},
+		{"POST", "/api/v1/session/pair", `{"code":"invalid"} malformed`, 400},
+		{"POST", "/api/v1/pending/item/response", `{"revision":"bad","decision":"approve","scope":"once"}`, 400},
+		{"GET", "/api/v1/status", strings.Repeat("q", maxRequestBody+1), 413},
 		{"GET", "/api/v1/status", "body", 400},
 		{"GET", "/api/v1/session/logout", "", 405},
 		{"POST", "/api/v1/summary", "", 405},
@@ -82,8 +99,12 @@ func TestWebReadRoutesReportCorruptExistingDatabaseWithoutLeakingPath(t *testing
 	if err := os.WriteFile(path, []byte("not a database"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, route := range []string{"/api/v1/events", "/api/v1/pending", "/api/v1/grants", "/api/v1/exports/events", "/api/v1/exports/stats", "/api/v1/events/1"} {
-		r := webRequest(h, "GET", route, token, "", nil)
+	for _, route := range []string{"/api/v1/events", "/api/v1/pending", "/api/v1/grants", "/api/v1/exports/events", "/api/v1/exports/stats", "/api/v1/events/1", "/api/v1/summary?range=1h", "/api/v1/events/1/reveal"} {
+		method := "GET"
+		if strings.HasSuffix(route, "/reveal") {
+			method = "POST"
+		}
+		r := webRequest(h, method, route, token, "", nil)
 		if r.Code != 503 || strings.Contains(r.Body.String(), path) || strings.Contains(r.Body.String(), "not a database") {
 			t.Fatalf("corrupt state %s %d %s", route, r.Code, r.Body.String())
 		}

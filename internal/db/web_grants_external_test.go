@@ -166,3 +166,66 @@ func TestGrantDisplayAndLocalRepairTransactions(t *testing.T) {
 		t.Fatalf("repair retained display %v", err)
 	}
 }
+
+func TestGrantRecoveryRefusesCanceledOrChangedState(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.db")
+	writer, err := db.OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	secret, err := db.EnsureSecret(filepath.Join(dir, "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := approve.NewManager(writer, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := core.AuthorizationKeyV2(secret, false, "repair fixture")
+	if err := manager.CreateApproval(key, "APPROVAL", "forever", ""); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := writer.ListApprovals(10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("history %+v %v", rows, err)
+	}
+	grant := rows[0]
+	if err := writer.RepairInvalidGrant(ctx, grant, nil); !errors.Is(err, db.ErrGrantNotCurrent) {
+		t.Fatal(err)
+	}
+	if err := manager.RepairInvalidGrant(ctx, db.Approval{}); !errors.Is(err, db.ErrGrantNotCurrent) {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := manager.RepairInvalidGrant(canceled, grant); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if err := manager.RevokeGrant(canceled, grant); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec("UPDATE approvals SET hmac='damaged', consumed_at=created_at WHERE id=?", grant.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.RepairInvalidGrant(ctx, grant); !errors.Is(err, db.ErrGrantNotCurrent) {
+		t.Fatal(err)
+	}
+	if err := manager.RevokeGrant(ctx, grant); !errors.Is(err, db.ErrGrantNotCurrent) {
+		t.Fatal(err)
+	}
+	rows, err = writer.ListApprovals(10)
+	if err != nil || len(rows) != 1 || rows[0].ConsumedAt == nil {
+		t.Fatalf("consumed history changed %+v %v", rows, err)
+	}
+	if err := manager.RepairInvalidGrant(ctx, rows[0]); !errors.Is(err, db.ErrGrantNotCurrent) {
+		t.Fatal(err)
+	}
+}

@@ -88,3 +88,38 @@ func TestWebInventoryCodexFallbackAndDisabledClaude(t *testing.T) {
 		t.Fatalf("unexpected posture: %+v", inventory)
 	}
 }
+
+func TestWebInventoryPartialAndUnconfiguredDoNotClaimProtection(t *testing.T) {
+	dir := t.TempDir()
+	claude := filepath.Join(dir, "settings.json")
+	codex := filepath.Join(dir, "config.toml")
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(claude, `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"fuse hook evaluate","timeout":30}]}]}}`)
+	write(codex, "[features]\nhooks=true\n")
+	cfg := config.DefaultConfig()
+	inventory := readWebInventory(context.Background(), claude, codex, cfg)
+	if inventory.Claude.State != "partial" || !inventory.Claude.Bash || inventory.Claude.FailureBlocking || inventory.Codex.State != "partial" || inventory.Codex.Mode != "native" {
+		t.Fatalf("misrepresented partial: %+v", inventory)
+	}
+	write(claude, `{"hooks":{"PreToolUse":[]}}`)
+	write(codex, "[features]\nhooks=false\n")
+	inventory = readWebInventory(context.Background(), claude, codex, cfg)
+	if inventory.Claude.State != "unconfigured" || inventory.Codex.State != "unconfigured" {
+		t.Fatalf("misrepresented unconfigured: %+v", inventory)
+	}
+	write(codex, "[features\n")
+	inventory = readWebInventory(context.Background(), dir, codex, cfg)
+	if inventory.Claude.State != "unavailable" || inventory.Codex.State != "invalid" {
+		t.Fatalf("invalid state %+v", inventory)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if inventory = readWebInventory(ctx, claude, codex, cfg); inventory.Claude.State != "unavailable" || inventory.Codex.State != "unavailable" {
+		t.Fatalf("canceled still inspected: %+v", inventory)
+	}
+}

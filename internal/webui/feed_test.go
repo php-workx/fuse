@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -258,5 +260,82 @@ func TestHeartbeatRefreshesOverflowPendingPages(t *testing.T) {
 	}
 	if got := heartbeatChanges(nil, false); !slices.Equal(got, []string{"heartbeat"}) {
 		t.Fatalf("ordinary heartbeat %v", got)
+	}
+}
+
+func TestFeedWorkerReportsFailureRecoveryAndFreshHeartbeat(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.db")
+	keyPath := filepath.Join(dir, "key")
+	// A new server does not create missing state; corrupt restored DB must cause an
+	// invalidation, and a valid new DB must recover without re-pairing.
+	h, err := NewHandler("127.0.0.1:12345", monitor.NewReader(path, keyPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	token := pairWeb(t, h)
+	id, _ := tokenID(token)
+	frames, stop, err := h.feed.broker.subscribe(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	wait := func(change string, after uint64) Invalidation {
+		t.Helper()
+		timeout := time.NewTimer(18 * time.Second)
+		defer timeout.Stop()
+		for {
+			select {
+			case f, ok := <-frames:
+				if !ok {
+					t.Fatal("closed feed")
+				}
+				if f.Sequence > after && slices.Contains(f.Changed, change) {
+					return f
+				}
+			case <-timeout.C:
+				t.Fatalf("no %s invalidation", change)
+			}
+		}
+	}
+	first := wait("refresh", 0)
+	if err := os.WriteFile(path, []byte("incomplete restore"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failed := wait("unavailable", first.Sequence)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := db.OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if err := writer.LogEvent(&db.EventRecord{Command: "echo synthetic", Decision: "SAFE", Source: "hook"}); err != nil {
+		t.Fatal(err)
+	}
+	recovered := wait("refresh", failed.Sequence)
+	if recovered.Epoch != first.Epoch {
+		t.Fatal("recovery silently replaced paired feed")
+	}
+	heartbeat := wait("heartbeat", recovered.Sequence)
+	if heartbeat.Epoch != first.Epoch || heartbeat.ServerNow.Before(recovered.ServerNow) {
+		t.Fatal("heartbeat is stale")
+	}
+	status := wait("status", heartbeat.Sequence)
+	if status.Epoch != first.Epoch {
+		t.Fatal("status heartbeat changed epoch")
+	}
+	// Closing a paired session must also retire an idle stream without another request.
+	signal, err := h.auth.sessionDone(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.auth.revoke(id)
+	select {
+	case <-signal:
+	case <-time.After(time.Second):
+		t.Fatal("revoked session still active")
 	}
 }
