@@ -14,9 +14,7 @@ var bundle embed.FS
 
 // Assets returns only the static content bundled into the application.
 func Assets() fs.FS {
-	assets, err := fs.Sub(bundle, "dist")
-	if err != nil {
-		panic("embedded Fuse web console is missing")
-	}
+	// The literal is a valid fs path and go:embed requires a matching directory.
+	assets, _ := fs.Sub(bundle, "dist")
 	return assets
 }

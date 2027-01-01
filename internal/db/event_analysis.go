@@ -69,18 +69,15 @@ func (e *EventAnalysis) normalize() {
 }
 
 // Only defined labels are persisted; arbitrary request text cannot become a code.
-func isEvidenceCode(code string) bool {
-	switch code {
-	case core.EvidenceKnownSafe, core.EvidenceUserPolicy, core.EvidenceBuiltinRule, core.EvidenceHardcodedBlock, core.EvidenceKnownRisk,
-		core.EvidenceUnknownCommand, core.EvidenceDynamicExecutable, core.EvidenceDynamicTarget, core.EvidenceDynamicPayload, core.EvidenceDynamicContext,
-		core.EvidenceShellDialectUnsupported, core.EvidenceParseError, core.EvidenceWrapperIncomplete, core.EvidenceInspectionMissing,
-		core.EvidenceInspectionTruncated, core.EvidenceInspectionUnavailable, core.EvidenceInspectionUnsupported, core.EvidenceFileInspected,
-		core.EvidenceBudgetExhausted, core.EvidenceInlineIncomplete, core.EvidenceBinaryIdentity, "sensitive_redirect":
-		return true
-	default:
-		return false
-	}
+var evidenceCodeLabels = []string{
+	core.EvidenceKnownSafe, core.EvidenceUserPolicy, core.EvidenceBuiltinRule, core.EvidenceHardcodedBlock, core.EvidenceKnownRisk,
+	core.EvidenceUnknownCommand, core.EvidenceDynamicExecutable, core.EvidenceDynamicTarget, core.EvidenceDynamicPayload, core.EvidenceDynamicContext,
+	core.EvidenceShellDialectUnsupported, core.EvidenceParseError, core.EvidenceWrapperIncomplete, core.EvidenceInspectionMissing,
+	core.EvidenceInspectionTruncated, core.EvidenceInspectionUnavailable, core.EvidenceInspectionUnsupported, core.EvidenceFileInspected,
+	core.EvidenceBudgetExhausted, core.EvidenceInlineIncomplete, core.EvidenceBinaryIdentity, "sensitive_redirect",
 }
+
+func isEvidenceCode(code string) bool { return slices.Contains(evidenceCodeLabels, code) }
 
 func encodeAnalysisCodes(codes []string) string {
 	// JSON marshaling a slice of strings cannot fail.

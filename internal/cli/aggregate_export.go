@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/php-workx/fuse/internal/db"
+	"github.com/php-workx/fuse/internal/monitor"
 )
 
 func validateDiagnosticVersion(version int, jsonOutput bool) error {
@@ -37,35 +37,8 @@ func exportCounts(counts map[string]int, normalize func(string) string) map[stri
 	return result
 }
 
-func normalizedSourceAgent(label string) string {
-	source, agent, _ := strings.Cut(label, "/")
-	return exportLabel(source, "hook", "run", "codex-shell", "mcp-proxy", "shell") + "/" + exportLabel(agent, "claude", "codex", "manual")
-}
-
-func exportStatus(value string) string {
-	return exportLabel(value, "complete", "incomplete", "unknown_simple", "unknown")
-}
-
-func exportPolicyState(value string) string {
-	return exportLabel(value, "default", "primary", "last_known_good", "invalid", "unknown")
-}
-
 func writeStatsV2(w io.Writer, summary db.EventSummary) error {
-	// Preserve aggregates only; workspace paths and unrecognized free-form labels
-	// cannot enter a versioned export.
-	summary.ByWorkspace = nil
-	summary.ByDecision = exportCounts(summary.ByDecision, exportDecision)
-	summary.BySource = exportCounts(summary.BySource, func(s string) string { return exportLabel(s, "hook", "run", "codex-shell", "mcp-proxy", "shell") })
-	summary.ByAgent = exportCounts(summary.ByAgent, func(s string) string { return exportLabel(s, "claude", "codex", "manual") })
-	summary.BySourceAgent = exportCounts(summary.BySourceAgent, normalizedSourceAgent)
-	summary.ApprovalBySourceAgent = exportCounts(summary.ApprovalBySourceAgent, normalizedSourceAgent)
-	summary.AnalysisBySourceAgent = exportCounts(summary.AnalysisBySourceAgent, func(s string) string {
-		pair, status, _ := strings.Cut(s, " / ")
-		return normalizedSourceAgent(pair) + " / " + exportStatus(status)
-	})
-	summary.ByAnalysisStatus = exportCounts(summary.ByAnalysisStatus, exportStatus)
-	summary.ByPolicyState = exportCounts(summary.ByPolicyState, exportPolicyState)
-	return writeDiagnosticEnvelope(w, summary)
+	return writeDiagnosticEnvelope(w, monitor.SafeStatsV2(summary))
 }
 
 func exportDecisionMatrix(matrix map[string]map[string]int) map[string]map[string]int {
