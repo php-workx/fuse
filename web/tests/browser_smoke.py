@@ -58,6 +58,8 @@ with tempfile.TemporaryDirectory(prefix='fuse-web-smoke-') as tmp:
             page.add_init_script("window.__violations=[];document.addEventListener('securitypolicyviolation',e=>window.__violations.push(e.violatedDirective));")
             page.add_init_script(path=str(repo / 'web/node_modules/axe-core/axe.min.js'))
             def audit(label):
+                # Assess the settled UI, not transient opacity during a drawer/modal transition.
+                page.wait_for_function("() => document.getAnimations().every(a => a.playState !== 'running' || !Number.isFinite(a.effect?.getComputedTiming().endTime))")
                 axe=page.evaluate("async()=>{const r=await axe.run(document,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa']}});return r.violations.map(v=>({id:v.id,impact:v.impact,nodes:v.nodes.map(n=>({target:n.target,html:n.html,summary:n.failureSummary}))}))}")
                 print('axe '+label+':',axe,flush=True)
                 assert not axe,'WCAG violations '+label+': '+str(axe)
@@ -96,6 +98,7 @@ with tempfile.TemporaryDirectory(prefix='fuse-web-smoke-') as tmp:
             page.get_by_role('button',name='Hide operation').click()
             expect(page.get_by_text('echo fuse-web-fixture',exact=True)).to_have_count(0)
             page.keyboard.press('Escape')
+            expect(page.get_by_role('dialog',name='Event details')).to_be_hidden()
             page.get_by_role('link',name='Statistics',exact=True).click()
             expect(page.get_by_role('heading',name='Judge diagnostics')).to_be_visible(timeout=10000)
             audit('statistics')
@@ -143,13 +146,13 @@ with tempfile.TemporaryDirectory(prefix='fuse-web-smoke-') as tmp:
             else:
                 expect(page.get_by_role('button',name='Enable browser notifications')).to_be_visible()
                 print('Native headless permission remains undecided; explicit opt-in available, not verified OS delivery.',flush=True)
+            audit('notifications')
             page.keyboard.press('Escape')
+            expect(page.get_by_role('dialog',name='Notifications')).to_be_hidden()
             page.get_by_role('link',name='Overview',exact=True).click()
             expect(page.get_by_text('Current snapshot',exact=True)).to_be_visible(timeout=10000)
             # Audit the real visual DOM, no change to the application's CSP.
-            axe=page.evaluate("async()=>{const r=await axe.run(document,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa']}});return r.violations.map(v=>({id:v.id,impact:v.impact,nodes:v.nodes.map(n=>({target:n.target,html:n.html,summary:n.failureSummary}))}))}")
-            print('axe overview:',axe,flush=True)
-            assert not axe,'WCAG violations: '+str(axe)
+            audit('overview')
             for width in [375,768,1440]:
                 page.set_viewport_size({'width':width,'height':900})
                 expect(page.get_by_text('Current snapshot',exact=True)).to_be_visible(timeout=5000)
@@ -177,6 +180,7 @@ with tempfile.TemporaryDirectory(prefix='fuse-web-smoke-') as tmp:
                 expect(page.get_by_text('1 verified pending request',exact=True)).to_be_visible()
                 assert 'fuse-web-pending-browser' not in page.locator('body').inner_text()
                 page.keyboard.press('Escape')
+                expect(page.get_by_role('dialog',name='Notifications')).to_be_hidden()
                 page.get_by_role('link',name=re.compile('Approvals')).click()
                 expect(page.get_by_role('heading',name='Verified pending queue')).to_be_visible()
                 page.get_by_role('button',name='Review request').first.click()

@@ -73,22 +73,27 @@ export function GrantHistory(){
     <Text size="sm" c="dimmed">Most recent 100 verified grants. Recorded responses are not proof that an operation executed.</Text>
     {!verified?<Alert title="Grant history unavailable" color="yellow">Wait for verified local state and a fresh connection.</Alert>:<>
       {data.rejected_in_page>0&&<Alert color="red" title="Integrity warning">{data.rejected_in_page} unverified grants omitted.</Alert>}
-      {!data.items.length?<Text c="dimmed">No verified grants recorded.</Text>:<Table.ScrollContainer minWidth={780}><Table striped highlightOnHover>
-        <Table.Thead><Table.Tr><Table.Th>Reference</Table.Th><Table.Th>Decision</Table.Th><Table.Th>Scope</Table.Th><Table.Th>Status</Table.Th><Table.Th>Created</Table.Th><Table.Th>Expiry</Table.Th><Table.Th>Action</Table.Th></Table.Tr></Table.Thead>
-        <Table.Tbody>{data.items.map(item=><Table.Tr key={item.handle}>
-          <Table.Td><Text size="xs" ff="monospace">{item.reference}</Text></Table.Td>
-          <Table.Td><Badge color={item.decision==='APPROVAL'?'green':'red'} variant="light">{item.decision==='APPROVAL'?'Approved':'Denied'}</Badge></Table.Td>
-          <Table.Td>{item.scope}</Table.Td><Table.Td><Badge color={statusColors[item.status]} variant="light">{statusLabels[item.status]}</Badge></Table.Td>
-          <Table.Td>{timeLabel(item.created_at)}</Table.Td><Table.Td>{timeLabel(item.expires_at)}</Table.Td>
-          <Table.Td><Button size="compact-sm" variant="light" disabled={query.isFetching||busy} onClick={()=>selectGrant(item)}>{item.revocable&&session.view?.read_only===false?'Review revocation':'View grant'}</Button></Table.Td>
-        </Table.Tr>)}</Table.Tbody>
-      </Table></Table.ScrollContainer>}
+      <GrantTable items={data.items} disabled={query.isFetching||busy} readOnly={session.view?.read_only!==false} onSelect={selectGrant}/>
     </>}
     {selected&&<GrantReviewDialog selected={selected} current={!!current} readOnly={session.view?.read_only!==false}
       detail={detailCurrent?detail:null} busy={busy} confirmed={confirmed} revealing={revealing} revealError={revealError}
       canReveal={!!current&&!busy&&!query.isFetching} actionable={!!actionable}
       onClose={()=>selectGrant(null)} onHide={clearDetail} onConfirm={setConfirmed} onReveal={()=>void reveal()} onRevoke={()=>void revoke()}/> }
   </Stack></Paper>;
+}
+
+type GrantTableProps=Readonly<{items:readonly GrantItem[];disabled:boolean;readOnly:boolean;onSelect:(item:GrantItem)=>void}>;
+function GrantTable({items,disabled,readOnly,onSelect}:GrantTableProps){
+  return !items.length?<Text c="dimmed">No verified grants recorded.</Text>:<Table.ScrollContainer minWidth={780}><Table striped highlightOnHover>
+        <Table.Thead><Table.Tr><Table.Th>Reference</Table.Th><Table.Th>Decision</Table.Th><Table.Th>Scope</Table.Th><Table.Th>Status</Table.Th><Table.Th>Created</Table.Th><Table.Th>Expiry</Table.Th><Table.Th>Action</Table.Th></Table.Tr></Table.Thead>
+        <Table.Tbody>{items.map(item=><Table.Tr key={item.handle}>
+          <Table.Td><Text size="xs" ff="monospace">{item.reference}</Text></Table.Td>
+          <Table.Td><Badge color={item.decision==='APPROVAL'?'green':'red'} variant="light">{item.decision==='APPROVAL'?'Approved':'Denied'}</Badge></Table.Td>
+          <Table.Td>{item.scope}</Table.Td><Table.Td><Badge color={statusColors[item.status]} variant="light">{statusLabels[item.status]}</Badge></Table.Td>
+          <Table.Td>{timeLabel(item.created_at)}</Table.Td><Table.Td>{timeLabel(item.expires_at)}</Table.Td>
+          <Table.Td><Button size="compact-sm" variant="light" disabled={disabled} onClick={()=>onSelect(item)}>{item.revocable&&!readOnly?'Review revocation':'View grant'}</Button></Table.Td>
+        </Table.Tr>)}</Table.Tbody>
+      </Table></Table.ScrollContainer>;
 }
 
 type GrantReviewDialogProps=Readonly<{
