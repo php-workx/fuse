@@ -21,6 +21,11 @@ Object.defineProperty(window, 'matchMedia', {
 // JSDOM has no layout engine. Native ResizeObserver behavior is exercised in browser smoke tests.
 if (typeof ResizeObserver === 'undefined') {
   Object.defineProperty(globalThis, 'ResizeObserver', {
-    configurable: true, value: class { observe() {} unobserve() {} disconnect() {} },
+    configurable: true, value: class {
+      private targets = new Set<Element>();
+      observe(target: Element) { this.targets.add(target); }
+      unobserve(target: Element) { this.targets.delete(target); }
+      disconnect() { this.targets.clear(); }
+    },
   });
 }

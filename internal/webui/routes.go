@@ -217,7 +217,11 @@ func (h *Handler) eventsRoute(w http.ResponseWriter, r *http.Request, export boo
 		writeJSON(w, 200, monitor.EventsV2FromRead(page))
 		return
 	}
-	writeJSON(w, 200, page)
+	writeJSON(w, 200, struct {
+		db.ReadEventPage
+		From  time.Time `json:"from"`
+		Until time.Time `json:"until"`
+	}{ReadEventPage: page, From: query.Window.From, Until: query.Window.Until})
 }
 
 func (h *Handler) dynamicRoute(w http.ResponseWriter, r *http.Request, id sessionID, route string) {

@@ -24,7 +24,8 @@ export function ApprovalsView({compact=false}:Readonly<{compact?:boolean}>) {
     queryFn:async({signal})=>decodePending(await session.read('/pending',new URLSearchParams({limit:'100',cursor:cursor??''}),signal)),
     enabled:!!cursor&&live.connection==='live'&&live.pending?.secret==='available',retry:false,staleTime:Infinity,gcTime:30_000,
     refetchOnWindowFocus:false,refetchOnReconnect:false});
-  const page=cursor ? (next.isError ? undefined : next.data) : live.pending;
+  const continuation=next.isError ? undefined : next.data;
+  const page=cursor ? continuation : live.pending;
   const item=page?.items.find(i=>i.handle===selected);
   if(live.connection!=='live' || !page) return <Stack><Alert title="Pending requests unavailable" color="yellow">Wait for a verified current queue.</Alert>
     {cursor&&<Button variant="default" onClick={()=>{setCursor(null);setSelected(null);}}>Return to first page</Button>}</Stack>;
@@ -37,8 +38,8 @@ export function ApprovalsView({compact=false}:Readonly<{compact?:boolean}>) {
     <QueueTable items={compact?page.items.slice(0,5):page.items} onSelect={setSelected}/>
     {!compact&&<Group><Button variant="default" disabled={!cursor} onClick={()=>{setCursor(null);setSelected(null);}}>First page</Button>
       <Button variant="default" disabled={!page.next_cursor} onClick={()=>{if(page.next_cursor){setCursor(page.next_cursor);setSelected(null);}}}>Next page</Button></Group>}
-    {item&&<Modal opened title="Review pending request" size="lg" onClose={()=>setSelected(null)}>
-      <Stack><Badge color="yellow">Approval required</Badge><Text>Action: {item.action_kind} · Source: {item.source}</Text>
+    {item&&<Modal opened title="Review pending request" size="lg" closeButtonProps={{"aria-label":"Close pending review"}} onClose={()=>setSelected(null)}>
+      <Stack><Badge color="yellow" variant="light">Approval required</Badge><Text>Action: {item.action_kind} · Source: {item.source}</Text>
         <Text>Expires: {new Date(item.expires_at).toLocaleString()}</Text>
         <Reveal key={item.handle} kind="pending" id={item.handle}/>
         <Alert title="Response unavailable in this preview" color="blue">Respond in your local Fuse approval client. The operation has not been approved here.</Alert>

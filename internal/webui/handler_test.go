@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/php-workx/fuse/internal/approve"
 	"github.com/php-workx/fuse/internal/config"
@@ -315,5 +319,65 @@ func TestWebHandlerRejectsInvalidBind(t *testing.T) {
 		if _, err := NewHandler(address, reader); err == nil {
 			t.Fatalf("invalid bind accepted %s", address)
 		}
+	}
+}
+
+func TestWebEventPageWindowAndCursor(t *testing.T) {
+	h := testWebHandler(t)
+	database, err := db.OpenDB(config.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	for i := 0; i < 3; i++ {
+		if err = database.LogEvent(&db.EventRecord{Command: "echo fixture", Decision: "SAFE", Source: "hook"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	token := pairWeb(t, h)
+	first := webRequest(h, "GET", "/api/v1/events?range=24h&limit=2", token, "", nil)
+	type page struct {
+		db.ReadEventPage
+		From  time.Time `json:"from"`
+		Until time.Time `json:"until"`
+	}
+	var a, b page
+	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &a) != nil || len(a.Events) != 2 || a.NextBefore != a.Events[1].ID || a.Until.Sub(a.From) != 24*time.Hour {
+		t.Fatalf("first page: %d %s", first.Code, first.Body.String())
+	}
+	if err = database.LogEvent(&db.EventRecord{Command: "echo new fixture", Decision: "SAFE", Source: "hook"}); err != nil {
+		t.Fatal(err)
+	}
+	q := url.Values{"from": {a.From.Format(time.RFC3339Nano)}, "until": {a.Until.Format(time.RFC3339Nano)}, "before": {strconv.FormatInt(a.NextBefore, 10)}, "limit": {"2"}}
+	second := webRequest(h, "GET", "/api/v1/events?"+q.Encode(), token, "", nil)
+	if second.Code != 200 || json.Unmarshal(second.Body.Bytes(), &b) != nil || len(b.Events) != 1 || b.Events[0].ID >= a.NextBefore || !b.From.Equal(a.From) || !b.Until.Equal(a.Until) {
+		t.Fatalf("second page: %d %s", second.Code, second.Body.String())
+	}
+}
+
+func TestWebStatusContainsOnlyStaticIntegrationInventory(t *testing.T) {
+	t.Setenv("FUSE_HOME", t.TempDir())
+	reader := monitor.NewReader(config.DBPath(), config.SecretPath()).WithInventory(func(_ context.Context, _ *config.Config) monitor.IntegrationInventory {
+		inventory := monitor.UnknownInventory()
+		inventory.Claude.State = "configured"
+		inventory.Claude.Bash = true
+		inventory.MCP.State = "configured"
+		inventory.MCP.ProxyCount = 2
+		return inventory
+	})
+	h, err := NewHandler(testHost, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	token := pairWeb(t, h)
+	res := webRequest(h, "GET", "/api/v1/status", token, "", nil)
+	var status monitor.Status
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &status) != nil || status.Integrations.Claude.State != "configured" ||
+		status.Integrations.LiveCertification != "unverified" || status.Integrations.MCP.ProxyCount != 2 || strings.Contains(res.Body.String(), token) {
+		t.Fatalf("status: %d %s", res.Code, res.Body.String())
+	}
+	if _, err = os.Stat(config.DBPath()); !os.IsNotExist(err) {
+		t.Fatalf("status created state: %v", err)
 	}
 }

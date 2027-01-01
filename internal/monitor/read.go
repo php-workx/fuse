@@ -10,7 +10,10 @@ import (
 	"github.com/php-workx/fuse/internal/db"
 )
 
-type Reader struct{ databasePath, secretPath string }
+type Reader struct {
+	databasePath, secretPath string
+	inventory                InventoryProvider
+}
 
 func NewReader(databasePath, secretPath string) *Reader {
 	return &Reader{databasePath: databasePath, secretPath: secretPath}

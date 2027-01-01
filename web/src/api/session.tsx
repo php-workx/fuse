@@ -1,11 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { decodeInventory, type IntegrationInventory } from './inventory';
 
 export const SESSION_KEY = 'fuse.console.session';
 const tokenFormat = /^[A-Za-z0-9_-]{43}$/;
 
 type SessionView = { read_only: true; server_time: string; expires_at: string; idle_expires_at: string };
-export type LocalStatus = { database: string; secret: string; mode: string; profile: string; policy: string };
+export type LocalStatus = { database: string; secret: string; mode: string; profile: string; policy: string; integrations: IntegrationInventory };
 type Phase = 'unpaired' | 'checking' | 'paired' | 'offline';
 type SessionState = { phase: Phase; view: SessionView | null; status: LocalStatus | null; error: string | null };
 export type ReadPath = '/status' | '/pending' | '/summary' | '/events' | '/exports/events' | '/exports/stats';
@@ -44,7 +45,7 @@ export function localStatus(value: unknown): LocalStatus {
     if (typeof item !== 'string' || !(domains[key] as readonly string[]).includes(item)) throw new RequestFailure('unavailable');
     return item;
   };
-  return { database: read('database'), secret: read('secret'), mode: read('mode'), profile: read('profile'), policy: read('policy') };
+  return { database: read('database'), secret: read('secret'), mode: read('mode'), profile: read('profile'), policy: read('policy'), integrations: decodeInventory(data.integrations) };
 }
 
 // A bearer is exactly 32 random bytes, canonically encoded as unpadded base64url.

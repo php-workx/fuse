@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { act, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 
 it('mounts the actual disconnected console entrypoint in the root', async () => {
@@ -6,9 +6,11 @@ it('mounts the actual disconnected console entrypoint in the root', async () => 
   root.id = 'root';
   document.body.appendChild(root);
   vi.resetModules();
-  await import('./main');
+  const { consoleRoot } = await import('./main');
   expect(await screen.findByRole('heading', { name: 'Overview' })).toBeVisible();
   expect(screen.getByText('Local service not connected')).toBeVisible();
+  act(() => consoleRoot.unmount());
+  root.remove();
 });
 
 it('fails clearly when a host page has no console root', async () => {

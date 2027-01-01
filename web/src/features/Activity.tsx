@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useSession } from '../api/session';
 import { useLive } from '../api/LiveProvider';
-import { decodeEventPage, decodeReveal, type EventRecord, type RevealedText } from '../api/events';
+import { decodeEventPage, decodeReveal, type EventRecord, type EventWindow, type RevealedText } from '../api/events';
 import { decisions, agents, analyses, sources, type TimeRange } from '../api/summary';
 import { ExportButton } from './ExportButton';
 import { riskColors } from './Summary';
@@ -67,7 +67,7 @@ export function Reveal({kind,id}:Readonly<{kind:'events'|'pending';id:number|str
 }
 
 function Inspector({event,onClose}:Readonly<{event:EventRecord;onClose:()=>void}>) {
-  return <Modal opened onClose={onClose} title="Event details" size="lg">
+  return <Modal opened onClose={onClose} title="Event details" size="lg" closeButtonProps={{"aria-label":"Close event details"}}>
     <Stack><Group><RiskBadge decision={event.effective_decision}/><Text size="sm">{timestamp(event.timestamp)}</Text></Group>
       <SimpleGrid cols={{base:1,sm:2}}>
         <Text>Structural: <RiskBadge decision={event.structural_decision}/></Text><Text>Minimum: <RiskBadge decision={event.minimum_decision}/></Text>
@@ -83,8 +83,10 @@ function Inspector({event,onClose}:Readonly<{event:EventRecord;onClose:()=>void}
 
 type Filters = {range:TimeRange;source:string;agent:string;decision:string;analysis_status:string};
 const defaults:Filters={range:'24h',source:'',agent:'',decision:'',analysis_status:''};
-function params(filters:Filters,before:number|null,limit:number) {
-  const result=new URLSearchParams({range:filters.range,limit:String(limit)});
+function params(filters:Filters,before:number|null,limit:number,window?:EventWindow) {
+  const result=new URLSearchParams({limit:String(limit)});
+  if(window){result.set('from',window.from);result.set('until',window.until);}
+  else result.set('range',filters.range);
   for(const [key,value] of Object.entries(filters)) if(value && key!=='range') result.set(key,value);
   if(before!==null) result.set('before',String(before));
   return result;
@@ -95,21 +97,22 @@ export function ActivityView({compact=false}:Readonly<{compact?:boolean}>) {
   const live=useLive(), session=useSession();
   const [filters,setFilters]=useState<Filters>(defaults);
   const [before,setBefore]=useState<number|null>(null);
+  const [fixedWindow,setFixedWindow]=useState<EventWindow|undefined>();
   const [history,setHistory]=useState<(number|null)[]>([]);
   const [selected,setSelected]=useState<number|null>(null);
   const limit=compact?5:50;
-  const query=useQuery({queryKey:['console','events',filters,before,limit],
-    queryFn:async({signal})=>decodeEventPage(await session.read('/events',params(filters,before,limit),signal)),
+  const query=useQuery({queryKey:['console','events',filters,before,limit,fixedWindow],
+    queryFn:async({signal})=>decodeEventPage(await session.read('/events',params(filters,before,limit,fixedWindow),signal)),
     enabled:live.connection==='live' && live.status?.database==='ready',retry:false,staleTime:Infinity,gcTime:30_000,
     refetchOnWindowFocus:false,refetchOnReconnect:false});
   const update=(key:keyof Filters,value:string|null)=>{
-    setFilters(previous=>({...previous,[key]:value??''}));setBefore(null);setHistory([]);setSelected(null);
+    setFilters(previous=>({...previous,[key]:value??''}));setBefore(null);setFixedWindow(undefined);setHistory([]);setSelected(null);
   };
   const page=query.data;
   const current=page?.events.find(event=>event.id===selected);
   if(live.connection!=='live' || live.status?.database!=='ready') return <Alert color="yellow" title="Activity unavailable">Waiting for verified local event data.</Alert>;
   return <Paper p="md" withBorder><Stack>
-    <Group justify='space-between'><Title order={2}>{compact?'Recent activity':'Recorded events'}</Title>{!compact&&page&&!query.isError&&<ExportButton kind='events' params={params(filters,before,limit)}/>}</Group>
+    <Group justify='space-between'><Title order={2}>{compact?'Recent activity':'Recorded events'}</Title>{!compact&&page&&!query.isError&&<ExportButton kind='events' params={params(filters,before,limit,page.window??fixedWindow)}/>}</Group>
     {!compact && <SimpleGrid cols={{base:1,xs:2,lg:5}}>
       <Select label="Range" data={choices(['24h','7d','30d'])} value={filters.range} onChange={value=>{if(value)update('range',value);}} allowDeselect={false}/>
       <Select label="Effective decision" placeholder="All decisions" data={choices(decisions)} value={filters.decision||null} onChange={value=>update('decision',value)} clearable/>
@@ -121,8 +124,8 @@ export function ActivityView({compact=false}:Readonly<{compact?:boolean}>) {
     {query.isPending && <Skeleton height={100} aria-label="Loading events"/>}
     {page && !query.isError && <EventTable events={page.events} onSelect={setSelected}/>}
     {!compact && <Group justify="space-between">
-      <Button variant="default" disabled={!history.length} onClick={()=>{setBefore(history.at(-1)??null);setHistory(items=>items.slice(0,-1));setSelected(null);}}>Previous</Button>
-      <Button variant="default" disabled={!page?.next_before||query.isError} onClick={()=>{if(page?.next_before){setHistory(items=>[...items,before]);setBefore(page.next_before);setSelected(null);}}}>Next</Button>
+      <Button variant="default" disabled={!history.length} onClick={()=>{const previous=history.at(-1)??null;setBefore(previous);if(previous===null)setFixedWindow(undefined);setHistory(items=>items.slice(0,-1));setSelected(null);}}>Previous</Button>
+      <Button variant="default" disabled={!page?.next_before||!page.window||query.isError} onClick={()=>{if(page?.next_before&&page.window){setFixedWindow(page.window);setHistory(items=>[...items,before]);setBefore(page.next_before);setSelected(null);}}}>Next</Button>
     </Group>}
     {current && !query.isError && <Inspector key={current.id} event={current} onClose={()=>setSelected(null)}/>}
   </Stack></Paper>;

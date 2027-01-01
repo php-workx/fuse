@@ -245,13 +245,44 @@ components:
       additionalProperties: {type: integer, minimum: 0}
     Status:
       type: object
-      required: [database, secret, mode, profile, policy]
+      required: [database, secret, mode, profile, policy, integrations]
       properties:
         database: {type: string, enum: [missing, ready, incompatible, unavailable]}
         secret: {type: string, enum: [unknown, available, unavailable]}
         mode: {type: string, enum: [enabled, disabled, dry_run, invalid]}
         profile: {$ref: '#/components/schemas/Profile'}
         policy: {$ref: '#/components/schemas/Policy'}
+        integrations: {$ref: '#/components/schemas/IntegrationInventory'}
+    IntegrationState: {type: string, enum: [configured, partial, unconfigured, missing, unavailable, invalid, disabled]}
+    IntegrationInventory:
+      type: object
+      description: Static launch-context inspection only; no host execution or certification.
+      required: [claude, codex, mcp, live_certification]
+      properties:
+        live_certification: {type: string, const: unverified}
+        claude:
+          type: object
+          required: [state, bash, mcp, native_files, skill_shell, native_search, failure_blocking]
+          properties:
+            state: {$ref: '#/components/schemas/IntegrationState'}
+            bash: {type: boolean}
+            mcp: {type: boolean}
+            native_files: {type: integer, minimum: 0, maximum: 4}
+            skill_shell: {type: boolean}
+            native_search: {type: boolean}
+            failure_blocking: {type: boolean}
+        codex:
+          type: object
+          required: [state, mode]
+          properties:
+            state: {$ref: '#/components/schemas/IntegrationState'}
+            mode: {type: string, enum: [native, fallback, unknown]}
+        mcp:
+          type: object
+          required: [state, proxy_count]
+          properties:
+            state: {$ref: '#/components/schemas/IntegrationState'}
+            proxy_count: {type: integer, minimum: 0}
     Summary:
       type: object
       required: [total, approval_required, observed_approvals, observed_denials, dry_run, by_decision, by_effective_decision, by_source, by_agent, by_analysis_status, by_policy_state, judge, buckets, unknown_bucket, by_source_agent, approval_by_source_agent, analysis_by_source_agent, from, until, as_of, stale]
@@ -318,8 +349,10 @@ components:
         analysis_inputs: {type: integer, minimum: 0}
     EventPage:
       type: object
-      required: [events]
+      required: [events, from, until]
       properties:
+        from: {type: string, format: date-time}
+        until: {type: string, format: date-time}
         events: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/Event'}}
         next_before: {type: integer, minimum: 1}
     PendingSummary:

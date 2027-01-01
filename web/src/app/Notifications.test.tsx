@@ -25,3 +25,14 @@ it('requests browser permission only when clicked and keeps in-console notices o
   expect(await screen.findByText('Browser notifications are blocked. In-console notices remain active.')).toBeVisible();
   expect(requestPermission).toHaveBeenCalledOnce();
 });
+
+it('rechecks browser permission changed outside the console when the drawer opens',async()=>{
+  const notification={permission:'denied',requestPermission:vi.fn(async()=> 'granted')};
+  vi.stubGlobal('Notification',notification);
+  render(<MantineProvider env="test"><Notices connection="live" pendingCount={1} truncated={false} unread={0} markRead={()=>{}}/></MantineProvider>);
+  notification.permission='granted';
+  fireEvent.click(screen.getByRole('button',{name:'Notifications, 0 new'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Enable browser notifications'}));
+  expect(await screen.findByRole('button',{name:'Disable browser notifications'})).toBeVisible();
+  expect(notification.requestPermission).toHaveBeenCalledOnce();
+});

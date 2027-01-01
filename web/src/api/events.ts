@@ -6,7 +6,8 @@ export type EventRecord = {
   analysis_status:string; policy_state:string; minimum_decision:string; analysis_reason_codes:string[];
   analysis_subcommands:number; analysis_inputs:number;
 };
-export type EventPage = { events: EventRecord[]; next_before?: number };
+export type EventWindow = {from:string;until:string};
+export type EventPage = { events: EventRecord[]; next_before?: number; window?:EventWindow };
 export type RevealedText = { command:string; reason:string; cwd:string; workspace:string; complete:boolean };
 function label(value: unknown, allowed: readonly string[]): string {
   if (typeof value !== 'string' || !allowed.includes(value)) throw new Error('Invalid event metadata');
@@ -35,7 +36,13 @@ export function decodeEventPage(value: unknown): EventPage {
   const events=v.events.map(decodeEvent);
   for (let i=1;i<events.length;i++) if ((events[i-1]?.id ?? 0) <= (events[i]?.id ?? 0)) throw new Error('Invalid event order');
   if (v.next_before !== undefined && count(v.next_before) !== events.at(-1)?.id) throw new Error('Invalid cursor');
-  return { events, next_before: v.next_before as number | undefined };
+  let window:EventWindow|undefined;
+  if(v.from!==undefined||v.until!==undefined){
+    const from=date(v.from),until=date(v.until);
+    if(Date.parse(until)<=Date.parse(from))throw new Error('Invalid event window');
+    window={from,until};
+  }
+  return { events, next_before: v.next_before as number | undefined, window };
 }
 export function decodeReveal(value: unknown): RevealedText {
   const v=record(value);

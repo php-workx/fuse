@@ -56,8 +56,33 @@ supported. Other devices (including a phone) cannot access this server directly.
   The read API reports observation counts, separate recorded TUI responses and
   dry-run markers. Judge agreement is not an accuracy metric.
 
-The current front end supports interactive pairing, reload, logout, and actual
-configured local status. The server now has an authenticated invalidation stream and coalesced summary cache. Client-side live updates, the detailed dashboard, native notifications, and signed web response views are still being developed. The
-read-only API draft is in [web-api-v1.yaml](schemas/web-api-v1.yaml); mutation
-routes are not part of this checkpoint. The full web release will include both
-stages only after the release gates pass.
+## Using the console
+
+- Overview and Statistics show actual bounded observation totals and time
+  buckets (24 hours, 7 days, 30 days), explicit approval-required decisions
+  separately from recorded human responses, and judge agreement only among
+  comparable decisions.
+- Activity offers safe metadata filters, fixed-window cursor paging, explicit
+  local operation reveal, and page/aggregate v2 JSON exports. No raw detail
+  is exported. Closing the inspector discards its revealed text.
+- Approvals shows only integrity-verified pending rows and permits local
+  review. During this preview, respond in the TUI or native client.
+- Integrations reads bounded static Claude Code and Codex configuration with
+  the same validators used by doctor. It reports configured hook categories,
+  native or fallback mode and MCP proxy count, not raw commands, paths, or
+  credentials. Static findings at the launch context are not live delivery
+  certification or a guarantee about project-specific overrides. Run
+  `fuse doctor --security` locally for detailed diagnostics.
+- Settings selects dark, light or system appearance (only that allowlisted
+  preference persists locally), opens the shared notification controls, and
+  shows local session expiry and logout. Browser notifications require an
+  explicit user gesture and permission, show generic counts only, and focus
+  the existing console rather than approve. They may not work with a closed
+  tab, sleeping system or changed port; in-console notifications remain.
+
+The authenticated change stream uses bounded invalidations and a coalesced
+summary cache. The browser reconnects on interruption, marks stale readings
+unavailable and never renews session idle expiry from passive updates.
+The read-only API is in [web-api-v1.yaml](schemas/web-api-v1.yaml); signed
+response and revocation routes are not part of this checkpoint. The full web
+release will include both increments only after the release gates pass.

@@ -13,17 +13,18 @@ import (
 
 // Status describes configured posture, never live host certification.
 type Status struct {
-	Database string `json:"database"`
-	Secret   string `json:"secret"`
-	Mode     string `json:"mode"`
-	Profile  string `json:"profile"`
-	Policy   string `json:"policy"`
+	Database     string               `json:"database"`
+	Secret       string               `json:"secret"`
+	Mode         string               `json:"mode"`
+	Profile      string               `json:"profile"`
+	Policy       string               `json:"policy"`
+	Integrations IntegrationInventory `json:"integrations"`
 }
 
 func (r *Reader) Status(ctx context.Context) Status {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	status := Status{Database: "unavailable", Secret: "unknown", Mode: "invalid", Profile: "unknown", Policy: "unknown"}
+	status := Status{Database: "unavailable", Secret: "unknown", Mode: "invalid", Profile: "unknown", Policy: "unknown", Integrations: UnknownInventory()}
 	database, err := db.OpenReadDB(ctx, r.databasePath)
 	switch {
 	case err == nil:
@@ -44,7 +45,8 @@ func (r *Reader) Status(ctx context.Context) Status {
 		}
 	}
 	status.Mode = configuredMode()
-	if cfg, err := config.LoadConfig(config.ConfigPath()); err == nil {
+	cfg, cfgErr := config.LoadConfig(config.ConfigPath())
+	if cfgErr == nil {
 		status.Profile = ExportLabel(cfg.Profile, "relaxed", "balanced", "strict", "custom")
 		snap, err := policy.LoadSnapshot(config.PolicyPath(), cfg.PolicyLKG.Enabled, time.Duration(cfg.PolicyLKG.MaxAgeDays)*24*time.Hour, false)
 		if err == nil {
@@ -52,6 +54,9 @@ func (r *Reader) Status(ctx context.Context) Status {
 		} else {
 			status.Policy = "invalid"
 		}
+	}
+	if r.inventory != nil && ctx.Err() == nil {
+		status.Integrations = r.inventory(ctx, cfg)
 	}
 	return status
 }

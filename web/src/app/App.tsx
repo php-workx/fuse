@@ -1,4 +1,5 @@
 import { Alert, AppShell, Badge, Burger, Button, Group, Paper, SimpleGrid, Stack, Text, Title } from '@mantine/core';
+import { useState } from 'react';
 import { useDisclosure } from '@mantine/hooks';
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import styles from './App.module.css';
@@ -9,6 +10,7 @@ import { ConsoleNotices } from './Notifications';
 import { SummaryView } from '../features/Summary';
 import { ActivityView } from '../features/Activity';
 import { ApprovalsView } from '../features/Approvals';
+import { HealthWarnings, IntegrationView, SettingsView } from '../features/Health';
 
 const sections = [
   { title: 'Overview', path: '/', description: 'Current policy decisions, activity and pending requests.' },
@@ -23,6 +25,7 @@ export function App() {
   const [navigationOpened, { toggle, close }] = useDisclosure(false);
   const session = useSession();
   const live = useLive();
+  const [noticeRequest,setNoticeRequest]=useState(0);
 
   return (
     <AppShell
@@ -41,7 +44,7 @@ export function App() {
             <Text size="sm" c="dimmed" visibleFrom="sm">Local console</Text>
           </Group>
           <Group gap="xs" wrap="nowrap"><Badge visibleFrom="xs" color="gray" variant="light" radius="sm">Read-only</Badge>
-            {session.phase === 'paired' && <><ConsoleNotices /><Button variant="subtle" size="xs" onClick={() => void session.logout()}>Log out</Button></>}
+            {session.phase === 'paired' && <><ConsoleNotices openRequest={noticeRequest}/><Button variant="subtle" size="xs" onClick={() => void session.logout()}>Log out</Button></>}
           </Group>
         </Group>
       </AppShell.Header>
@@ -73,7 +76,7 @@ export function App() {
           <Paper withBorder p="sm" radius="md" className={styles.connection}>
             <Text size="sm" fw={600}>Private by design</Text>
             <Text size="xs" c="dimmed">{session.phase === 'paired' ? 'Connected to local service' : 'No local service connected'}</Text>
-            {session.phase === 'paired' && <Badge size="xs" color={live.connection === 'live' ? 'green' : 'yellow'} aria-live="polite">{live.connection === 'live' ? 'Live updates' : `Updates: ${live.connection}`}</Badge>}
+            {session.phase === 'paired' && <Badge size="xs" variant="light" color={live.connection === 'live' ? 'green' : 'yellow'} aria-live="polite">{live.connection === 'live' ? 'Live updates' : `Updates: ${live.connection}`}</Badge>}
           </Paper>
         </Stack>
       </AppShell.Navbar>
@@ -89,7 +92,7 @@ export function App() {
                     <Title order={1}>{section.title}</Title>
                     <Text c="dimmed" mt="xs">{section.description}</Text>
                   </div>
-                  <SectionBody path={section.path} />
+                  <SectionBody path={section.path} openNotices={()=>setNoticeRequest(n=>n+1)} />
                 </Stack>
               }
             />
@@ -101,7 +104,7 @@ export function App() {
   );
 }
 
-function SectionBody({ path }: Readonly<{ path: string }>) {
+function SectionBody({ path,openNotices }: Readonly<{ path: string;openNotices:()=>void }>) {
   const session = useSession();
   const live = useLive();
   const status = live.connection === 'disconnected' ? session.status : live.status;
@@ -119,10 +122,12 @@ function SectionBody({ path }: Readonly<{ path: string }>) {
       <SimpleGrid cols={{base:1,xs:2,lg:4}}><Text>Mode: <strong>{status.mode}</strong></Text><Text>Profile: <strong>{status.profile}</strong></Text>
       <Text>Policy: <strong>{status.policy}</strong></Text><Text>Database: <strong>{status.database}</strong></Text></SimpleGrid>
       <Text size="sm" c="dimmed">Configured posture, not live harness certification.</Text>
-    </Stack></Paper>{live.connection !== 'disconnected' && <><SummaryView/><ApprovalsView compact/><ActivityView compact/></>}</Stack>;
+    </Stack></Paper><HealthWarnings status={status}/>{live.connection !== 'disconnected' && <><SummaryView/><ApprovalsView compact/><ActivityView compact/></>}</Stack>;
   }
   if (path === '/approvals') return <ApprovalsView/>;
   if (path === '/activity') return <ActivityView/>;
+  if (path === '/integrations') return <IntegrationView/>;
+  if (path === '/settings') return <SettingsView openNotices={openNotices}/>;
   if (path === '/statistics') return <SummaryView statistics/>;
   if (path === '/' && !status) return <Alert color="yellow" title="Live data unavailable">Waiting for verified local status. No cached posture is shown as current.</Alert>;
   return <Alert variant="light" color="gray" title="Read-only connection">The local service is connected. This detailed view is not yet available in the current preview.</Alert>;

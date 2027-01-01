@@ -43,8 +43,11 @@ func runWeb(opts webOptions) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	reader := monitor.NewReader(config.DBPath(), config.SecretPath()).WithInventory(func(ctx context.Context, cfg *config.Config) monitor.IntegrationInventory {
+		return readWebInventory(ctx, claudeSettingsPath(), codexConfigPath(), cfg)
+	})
 	return webui.Run(ctx, webui.Options{
 		Port: opts.listenPort, ReadOnly: true, NoOpen: opts.noOpen,
-		Input: os.Stdin, Output: os.Stdout, Reader: monitor.NewReader(config.DBPath(), config.SecretPath()),
+		Input: os.Stdin, Output: os.Stdout, Reader: reader,
 	})
 }

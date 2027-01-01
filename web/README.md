@@ -31,3 +31,24 @@ must not be deployed as the production console.
 
 See the [approved design](../docs/superpowers/specs/2027-01-01-web-console-design.md)
 and [implementation plan](../docs/superpowers/plans/2027-01-01-web-console-plan.md).
+
+## Real browser smoke test (Linux)
+
+The CI web quality gate also runs a Chromium smoke against a compiled
+Fuse binary, with isolated synthetic configuration/state, real terminal
+pairing, read-only reveal and exports, WCAG axe audits, authentication,
+live pending requests, disconnection/reconnection, and clean shutdown.
+
+From the repository root, after building the committed frontend assets:
+
+```sh
+python3 -m venv /tmp/fuse-web-test-venv
+/tmp/fuse-web-test-venv/bin/pip install -r web/tests/requirements.txt
+/tmp/fuse-web-test-venv/bin/python -m playwright install --with-deps chromium
+CGO_ENABLED=0 go build -o /tmp/fuse-web-test ./cmd/fuse
+FUSE_WEB_BINARY=/tmp/fuse-web-test /tmp/fuse-web-test-venv/bin/python web/tests/browser_smoke.py
+```
+
+Set `FUSE_CHROMIUM_PATH` only when testing an already-installed compatible
+browser. Native OS notifications may remain denied in headless browsers;
+the smoke verifies the actual in-console fallback in that case.

@@ -4,15 +4,25 @@ import { useEffect, useRef, useState } from 'react';
 import { useLive } from '../api/LiveProvider';
 
 type Props = {
-  connection: string; pendingCount: number | null; truncated: boolean; unread: number; markRead: () => void;
+  connection: string; pendingCount: number | null; truncated: boolean; unread: number; markRead: () => void; openRequest?: number;
 };
 
-export function Notices({ connection, pendingCount, truncated, unread, markRead }: Readonly<Props>) {
+export function Notices({ connection, pendingCount, truncated, unread, markRead, openRequest = 0 }: Readonly<Props>) {
   const [opened, { open, close }] = useDisclosure(false);
   const supported = typeof Notification !== 'undefined';
   const [permission, setPermission] = useState<NotificationPermission>(() => supported ? Notification.permission : 'denied');
   const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    if (opened && supported) {
+      setPermission(Notification.permission);
+      if (Notification.permission !== 'granted') setEnabled(false);
+    }
+  }, [opened, supported]);
   const previous = useRef(unread);
+  const previousRequest = useRef(openRequest);
+  useEffect(() => {
+    if (previousRequest.current !== openRequest) { previousRequest.current = openRequest; markRead(); open(); }
+  }, [openRequest, markRead, open]);
   const active = useRef<Notification | null>(null);
 
   useEffect(() => {
@@ -41,7 +51,7 @@ export function Notices({ connection, pendingCount, truncated, unread, markRead 
     <Button size="xs" variant="subtle" onClick={showDrawer} aria-label={`Notifications, ${unread} new`}>
       Notifications {unread > 0 && <Badge ml={5} size="xs">{unread}</Badge>}
     </Button>
-    <Drawer opened={opened} onClose={close} position="right" title="Notifications" size="sm">
+    <Drawer opened={opened} onClose={close} position="right" title="Notifications" size="sm" closeButtonProps={{"aria-label":"Close notifications"}}>
       <Stack gap="md">
         {pendingCount === null || connection !== 'live' ?
           <Text c="dimmed">Current pending count is unavailable.</Text> :
@@ -59,9 +69,9 @@ export function Notices({ connection, pendingCount, truncated, unread, markRead 
   </>;
 }
 
-export function ConsoleNotices() {
+export function ConsoleNotices({openRequest=0}:Readonly<{openRequest?:number}>) {
   const live = useLive();
   const available = live.pending?.database === 'ready' && live.pending.secret === 'available';
   return <Notices connection={live.connection} pendingCount={available ? live.pending!.items.length : null}
-    truncated={!!live.pending?.next_cursor} unread={live.unread} markRead={live.markRead}/>;
+    truncated={!!live.pending?.next_cursor} unread={live.unread} markRead={live.markRead} openRequest={openRequest}/>;
 }
