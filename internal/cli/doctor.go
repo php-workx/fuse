@@ -471,11 +471,23 @@ func checkClaudeSettings() checkResult {
 		}
 	}
 
+	if err := validateClaudeHookSettings(settings); err != nil {
+		return checkResult{name: checkNameClaudeCodeHook, status: "WARN", detail: fmt.Sprintf("invalid Claude hook configuration: %v", err)}
+	}
+	if disabled, present := settings["disableAllHooks"]; present && disabled != false {
+		return checkResult{name: checkNameClaudeCodeHook, status: "WARN", detail: "disableAllHooks is enabled or invalid; Fuse hook delivery is not assured"}
+	}
 	if hasFuseHook(settings) {
+		if !claudeFailureBlockingConfigured(settings) {
+			return checkResult{
+				name: checkNameClaudeCodeHook, status: "WARN",
+				detail: "host failure blocking missing, asynchronous or conditional; requires Claude Code >=2.1.295 and fuse install claude",
+			}
+		}
 		return checkResult{
 			name:   checkNameClaudeCodeHook,
 			status: "PASS",
-			detail: "fuse hook found in PreToolUse; " + installedFuseMatcherSummary(settings),
+			detail: "fuse hook found in PreToolUse; host failure blocking configured (Claude Code >=2.1.295; live unverified); " + installedFuseMatcherSummary(settings),
 		}
 	}
 
@@ -583,6 +595,49 @@ func checkClaudeSecurityPosture() checkResult {
 	}
 }
 
+// Check the settings only; this does not establish support in the installed host.
+func claudeFailureBlockingConfigured(settings map[string]interface{}) bool {
+	hooksObj, _ := settings["hooks"].(map[string]interface{})
+	for _, event := range []string{"PreToolUse", claudeSkillEvent} {
+		entries, _ := hooksObj[event].([]interface{})
+		for _, raw := range entries {
+			entry, _ := raw.(map[string]interface{})
+			if !claudeEntryBlocksOnFailure(entry) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func claudeEntryBlocksOnFailure(entry map[string]interface{}) bool {
+	hooks, _ := entry["hooks"].([]interface{})
+	for _, rawHook := range hooks {
+		hook, _ := rawHook.(map[string]interface{})
+		if hook["command"] != fuseHookCommand {
+			continue
+		}
+		if !claudeHookBlocksOnFailure(hook) {
+			return false
+		}
+	}
+	return true
+}
+
+func claudeHookBlocksOnFailure(hook map[string]interface{}) bool {
+	if hook["onFailure"] != "block" || !isExpectedHookDef(hook, fuseHookCommand) {
+		return false
+	}
+	for _, key := range []string{"async", "asyncRewake"} {
+		if value, present := hook[key]; present && value != false {
+			return false
+		}
+	}
+	_, conditional := hook["if"]
+	_, execForm := hook["args"]
+	return !conditional && !execForm
+}
+
 // hasFuseHook checks if the settings map contains a fuse hook entry.
 func hasFuseHook(settings map[string]interface{}) bool {
 	matchers := configuredFuseMatchers(settings)
@@ -618,7 +673,16 @@ func installedFuseMatcherSummary(settings map[string]interface{}) string {
 		}
 		return "no"
 	}
-	return fmt.Sprintf("Bash: %s; MCP: %s; native file: %d/4 (configured)", present(matchers["Bash"]), present(matchers["mcp__.*"]), native)
+	skill := "not configured (opt-in --skill-hooks; Claude Code >=2.1.332)"
+	if hasOwnedSkillHook(settings) {
+		skill = "configured (Claude Code >=2.1.332; PowerShell blocked; live unverified)"
+	}
+	search := "not configured (opt-in --search-hooks)"
+	if matchers[claudeSearchMatcher] {
+		search = "configured (bounded directory checks; live unverified)"
+	}
+	return fmt.Sprintf("Bash: %s; MCP: %s; native file: %d/4 (configured); skill shell: %s; native search: %s",
+		present(matchers["Bash"]), present(matchers["mcp__.*"]), native, skill, search)
 }
 
 // hasExpectedHookInEntry checks the expected command, type, and timeout
@@ -995,13 +1059,16 @@ func checkCodexSecurityPosture() checkResult {
 			return checkResult{
 				name:   checkNameCodexSecurityPosture,
 				status: "PASS",
-				detail: fmt.Sprintf("Codex native hook looks correct in %s", hooksPath),
+				detail: fmt.Sprintf("Codex native hook configured in %s; review /hooks trust where required; live unverified", hooksPath),
 			}
 		}
 	}
 
 	warnings := codexSecurityWarnings(doc)
 	if len(warnings) > 0 {
+		if codexManagedHooksOnly(doc) {
+			warnings = append(warnings, "Codex allows managed hooks only; local native hook cannot be relied on")
+		}
 		warnings = append(nativeWarnings, warnings...)
 	}
 	if len(warnings) > 0 {

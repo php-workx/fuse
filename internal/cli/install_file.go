@@ -63,6 +63,17 @@ func validateCodexInstallFiles(configPath string) error {
 // Validate the containers we edit before merging. Existing unrelated matcher
 // entries and their metadata stay untouched; malformed containers are errors.
 func validateHookSettings(settings map[string]interface{}) error {
+	return validateHookEventSettings(settings, "PreToolUse")
+}
+
+func validateClaudeHookSettings(settings map[string]interface{}) error {
+	if err := validateHookSettings(settings); err != nil {
+		return err
+	}
+	return validateHookEventSettings(settings, claudeSkillEvent)
+}
+
+func validateHookEventSettings(settings map[string]interface{}, event string) error {
 	if settings == nil {
 		return fmt.Errorf("expected a settings object")
 	}
@@ -74,22 +85,22 @@ func validateHookSettings(settings map[string]interface{}) error {
 	if !ok {
 		return fmt.Errorf("hooks must be an object")
 	}
-	raw, present = hooks["PreToolUse"]
+	raw, present = hooks[event]
 	if !present {
 		return nil
 	}
-	preToolUse, ok := raw.([]interface{})
+	entries, ok := raw.([]interface{})
 	if !ok {
-		return fmt.Errorf("hooks.PreToolUse must be an array")
+		return fmt.Errorf("hooks.%s must be an array", event)
 	}
-	for _, raw := range preToolUse {
+	for _, raw := range entries {
 		entry, ok := raw.(map[string]interface{})
 		if !ok {
 			continue
 		}
 		if rawHooks, present := entry["hooks"]; present {
 			if _, ok := rawHooks.([]interface{}); !ok {
-				return fmt.Errorf("PreToolUse matcher hooks must be an array")
+				return fmt.Errorf("%s matcher hooks must be an array", event)
 			}
 		}
 	}

@@ -16,7 +16,7 @@ Fuse creates and modifies the following files:
 | HMAC secret | `~/.fuse/state/secret.key` | Signs approval records (tamper detection) | First approval |
 | Enabled marker | `~/.fuse/state/enabled` | Whether fuse is active | `fuse enable` |
 | Dry-run marker | `~/.fuse/state/dryrun` | Whether fuse is in dry-run mode | `fuse dryrun` |
-| Claude Code hook | `~/.claude/settings.json` | Adds `PreToolUse` hook entries for Bash, MCP, Read, Write, Edit, MultiEdit | `fuse install claude` |
+| Claude Code hook | `~/.claude/settings.json` | Adds `PreToolUse` hook entries for Bash, MCP, optional native file and search tools, and opt-in `PreSkillShellCommand` (Claude >=2.1.332) | `fuse install claude` |
 | Codex config | `~/.codex/config.toml` | Enables native hooks when supported; otherwise adds fuse-shell MCP server entry | `fuse install codex` |
 | Codex hooks | `~/.codex/hooks.json` | Adds a Bash `PreToolUse` hook when the installed Codex CLI supports native hooks | `fuse install codex` |
 

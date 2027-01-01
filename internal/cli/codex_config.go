@@ -99,9 +99,15 @@ func expectedCodexConfig(doc codexConfigDocument, action codexConfigAction) erro
 		}
 	}
 	if action == codexConfigNative {
+		if codexManagedHooksOnly(doc) {
+			return fmt.Errorf("codex allows managed hooks only; local native hook cannot be relied on")
+		}
 		features, err := codexConfigTable(doc, "features")
 		if err != nil {
 			return err
+		}
+		if _, canonical := features["hooks"]; canonical {
+			features["hooks"] = true
 		}
 		features["codex_hooks"] = true
 	}

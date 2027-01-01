@@ -55,7 +55,7 @@ func TestRunHook_BlockedCommand(t *testing.T) {
 func TestRunHook_NonBashTool(t *testing.T) {
 	enableHookForTest(t)
 
-	input := `{"tool_name":"Glob","tool_input":{"pattern":"*.go"},"session_id":"test","cwd":"/tmp"}`
+	input := `{"tool_name":"WebSearch","tool_input":{"query":"synthetic"},"session_id":"test","cwd":"/tmp"}`
 	stdin := strings.NewReader(input)
 	stderr := &bytes.Buffer{}
 

@@ -549,9 +549,8 @@ func TestRunCodexShellServer_ToolCallApprovalWithoutTTY(t *testing.T) {
 	withFuseHome(t)
 	enableFuseForTest(t)
 	t.Setenv("FUSE_NON_INTERACTIVE", "1")
-	shortTestDrains(t)
 
-	responses := runCodexShellServerRequests(t, jsonRPCMessage{
+	response := requestCodexShellBeforeEOF(t, jsonRPCMessage{
 		"jsonrpc": "2.0",
 		"id":      1,
 		"method":  "tools/call",
@@ -563,13 +562,9 @@ func TestRunCodexShellServer_ToolCallApprovalWithoutTTY(t *testing.T) {
 		},
 	})
 
-	if len(responses) != 1 {
-		t.Fatalf("expected 1 response, got %d", len(responses))
-	}
-
-	errObj, _ := responses[0]["error"].(map[string]interface{})
+	errObj, _ := response["error"].(map[string]interface{})
 	if errObj == nil {
-		t.Fatalf("expected JSON-RPC error, got %#v", responses[0])
+		t.Fatalf("expected JSON-RPC error, got %#v", response)
 	}
 	if code := testJSONNumber(errObj["code"]); code != -32000 {
 		t.Fatalf("error code = %v, want -32000", code)
@@ -577,6 +572,64 @@ func TestRunCodexShellServer_ToolCallApprovalWithoutTTY(t *testing.T) {
 	if message, _ := errObj["message"].(string); !strings.Contains(message, "NON_INTERACTIVE_MODE") {
 		t.Fatalf("error message = %q, want NON_INTERACTIVE_MODE", message)
 	}
+}
+
+// Keep a real full-duplex MCP request open until the server returns its
+// response, then close input. EOF is not itself an approval result.
+func requestCodexShellBeforeEOF(t *testing.T, request jsonRPCMessage) jsonRPCMessage {
+	t.Helper()
+	in, send := io.Pipe()
+	receive, out := io.Pipe()
+	defer in.Close()
+	defer send.Close()
+	defer receive.Close()
+	defer out.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		defer in.Close()
+		defer out.Close()
+		done <- runCodexShellServer(ctx, in, out)
+	}()
+	writeFramedRequest(t, send, request)
+	type result struct {
+		msg jsonRPCMessage
+		err error
+	}
+	response := make(chan result, 1)
+	go func() {
+		payload, err := readMCPFrame(bufio.NewReader(receive))
+		if err != nil {
+			response <- result{err: err}
+			return
+		}
+		msg, err := decodeJSONRPC(payload)
+		response <- result{msg: msg, err: err}
+	}()
+	var got result
+	select {
+	case got = <-response:
+	case <-time.After(5 * time.Second):
+		_ = send.Close()
+		_ = receive.Close()
+		cancel()
+		<-done
+		t.Fatal("Codex response timed out while input remained open")
+	}
+	_ = send.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("server shutdown: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Codex server did not shut down after response")
+	}
+	if got.err != nil {
+		t.Fatalf("read Codex response: %v", got.err)
+	}
+	return got.msg
 }
 
 // --- fu-8fj: Test session_id attribution end-to-end ---
@@ -946,5 +999,68 @@ func writeFramedRequest(t *testing.T, w io.Writer, msg jsonRPCMessage) {
 	}
 	if _, err := fmt.Fprintf(w, "Content-Length: %d\r\n\r\n%s", len(payload), payload); err != nil {
 		t.Fatalf("write request: %v", err)
+	}
+}
+
+func TestCodexShellWriterRejectsLateResponsesAfterSeal(t *testing.T) {
+	var output bytes.Buffer
+	writer := &codexShellWriter{writer: bufio.NewWriter(&output), transport: codexShellTransportFramed}
+	if err := writer.writeResponse(jsonRPCMessage{"jsonrpc": "2.0", "id": 1, "result": map[string]interface{}{}}); err != nil {
+		t.Fatal(err)
+	}
+	writer.seal()
+	before := output.String()
+	if err := writer.writeResponse(jsonRPCMessage{"jsonrpc": "2.0", "id": 2, "result": map[string]interface{}{}}); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("late response error: %v", err)
+	}
+	if output.String() != before {
+		t.Fatal("late response wrote to caller-owned output")
+	}
+}
+
+func TestRunCodexShellServer_StalledOutputPipeDrains(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix pipe deadlines")
+	}
+	readEnd, writeEnd, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readEnd.Close()
+	defer writeEnd.Close()
+	if err = writeEnd.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	n, err := writeEnd.Write(make([]byte, 1<<20))
+	if n == 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("pipe did not become full: wrote %d, err=%v", n, err)
+	}
+	if err = writeEnd.SetWriteDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	shortTestDrains(t)
+	payload, err := encodeJSONRPC(jsonRPCMessage{"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- RunCodexShellServer(strings.NewReader(rawMCPFrame(payload)), writeEnd) }()
+	select {
+	case err = <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		_ = readEnd.Close()
+		t.Fatal("server did not stop with output pipe full")
+	}
+	// Once the caller can drain the initial contents, a background worker
+	// must not append its formerly stalled response.
+	if err = readEnd.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(readEnd)
+	if !errors.Is(err, os.ErrDeadlineExceeded) || len(data) != n {
+		t.Fatalf("caller-owned pipe received late response: n=%d want %d, err=%v", len(data), n, err)
 	}
 }

@@ -156,10 +156,12 @@ func classifyNativeFilePaths(toolName string, paths []string, cwd string) *core.
 }
 
 func classifyNativeFilePath(path, cwd string) (core.Decision, string) {
-	info := nativeFilePathInfo(path, cwd)
+	return classifyNativeFileInfo(path, cwd, nativeFilePathInfo(path, cwd))
+}
 
+func classifyNativeFileInfo(path, cwd string, info filePathInfo) (core.Decision, string) {
 	switch {
-	case info.isUnder(config.BaseDir()):
+	case info.isUnder(config.BaseDir()) || info.isUnder(resolvedFuseBase()):
 		return core.DecisionBlocked, fmt.Sprintf("access to protected fuse path %s is blocked", path)
 	case info.isUnder(filepath.Join(info.homeDir, ".fuse")):
 		return core.DecisionBlocked, fmt.Sprintf("access to protected fuse path %s is blocked", path)
@@ -196,6 +198,16 @@ func classifyNativeFilePath(path, cwd string) (core.Decision, string) {
 	default:
 		return core.DecisionSafe, fmt.Sprintf("path %s is allowed", path)
 	}
+}
+
+// Resolve an overridden installation directory as well as its lexical path,
+// so a tool cannot address protected state through a different alias.
+func resolvedFuseBase() string {
+	base, err := filepath.Abs(config.BaseDir())
+	if err != nil {
+		return ""
+	}
+	return evalSymlinksWithFallback(base)
 }
 
 func formatNativeFileCommand(toolName string, paths []string) string {
