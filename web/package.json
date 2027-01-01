@@ -3,7 +3,10 @@
   "version": "0.4.0",
   "private": true,
   "type": "module",
-  "engines": { "node": "24.24.0", "npm": "11.21.3" },
+  "engines": {
+    "node": "24.24.0",
+    "npm": "11.21.3"
+  },
   "packageManager": "npm@11.21.3",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
@@ -16,12 +19,15 @@
     "check": "npm run typecheck && npm run lint && npm run test:coverage && npm run verify:bundle"
   },
   "dependencies": {
+    "@mantine/charts": "9.9.3",
     "@mantine/core": "9.9.3",
     "@mantine/hooks": "9.9.3",
     "@tanstack/react-query": "5.109.0",
+    "get-nonce": "1.0.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-router-dom": "7.18.8"
+    "react-router-dom": "7.18.8",
+    "recharts": "3.11.3"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

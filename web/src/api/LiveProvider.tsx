@@ -10,7 +10,7 @@ type LiveView = { connection: Connection; pending: PendingPage | undefined; stat
 const disconnected: LiveView = { connection: 'disconnected', pending: undefined, status: undefined, unread: 0, markRead: () => {} };
 const LiveContext = createContext<LiveView>(disconnected);
 
-function decodePending(value: unknown): PendingPage {
+export function decodePending(value: unknown): PendingPage {
   if (!value || typeof value !== 'object') throw new Error('Pending unavailable');
   const data = value as PendingPage;
   if (!['ready', 'missing'].includes(data.database) || !['available', 'unknown', 'unavailable'].includes(data.secret) ||
@@ -90,7 +90,7 @@ function useConnection(openStream: (signal: AbortSignal) => Promise<Response>, i
           if (stopped) return;
           resetWatchdog();
           attempts = 0;
-          const resetBaseline = previous === null || previous.epoch !== frame.epoch || frame.sequence !== previous.sequence + 1 || frame.changed.includes('unavailable');
+          const resetBaseline = previous?.epoch !== frame.epoch || frame.sequence !== previous.sequence + 1 || frame.changed.includes('unavailable');
           const changed = nextInvalidation(previous, frame);
           previous = frame;
           if (changed.includes('unavailable')) setConnection('unavailable');
@@ -148,7 +148,7 @@ function ConnectedLive({ children }: Readonly<{ children: ReactNode }>) {
     refetchInterval: connection === 'stale' ? 5_000 : false,
   });
   useEffect(() => {
-    if (!pending.data || pending.data.database !== 'ready' || pending.data.secret !== 'available' || pending.isError) return;
+    if (pending.data?.database !== 'ready' || pending.data.secret !== 'available' || pending.isError) return;
     const handles = new Set(pending.data.items.map(item => item.handle));
     if (known.current && !resetBaseline.current) {
       const newCount = [...handles].filter(handle => !known.current?.has(handle)).length;

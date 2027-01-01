@@ -8,8 +8,8 @@ type SessionView = { read_only: true; server_time: string; expires_at: string; i
 export type LocalStatus = { database: string; secret: string; mode: string; profile: string; policy: string };
 type Phase = 'unpaired' | 'checking' | 'paired' | 'offline';
 type SessionState = { phase: Phase; view: SessionView | null; status: LocalStatus | null; error: string | null };
-export type ReadPath = '/status' | '/pending' | '/summary' | '/events';
-type ConsoleSession = SessionState & { read: (path: ReadPath, params: URLSearchParams, signal: AbortSignal) => Promise<unknown>; openStream: (signal: AbortSignal) => Promise<Response>; pair: (code: string) => Promise<void>; refresh: () => Promise<void>; logout: () => Promise<void> };
+export type ReadPath = '/status' | '/pending' | '/summary' | '/events' | '/exports/events' | '/exports/stats';
+type ConsoleSession = SessionState & { detail: (kind: 'events' | 'pending', id: number | string, reveal: boolean, signal: AbortSignal) => Promise<unknown>; read: (path: ReadPath, params: URLSearchParams, signal: AbortSignal) => Promise<unknown>; openStream: (signal: AbortSignal) => Promise<Response>; pair: (code: string) => Promise<void>; refresh: () => Promise<void>; logout: () => Promise<void> };
 const SessionContext = createContext<ConsoleSession | null>(null);
 
 class RequestFailure extends Error {
@@ -153,12 +153,12 @@ export function SessionProvider({ children, onClear }: Readonly<{ children: Reac
     }
   }, [clear]);
 
-  const authorizedRead = useCallback(async (path: string, signal: AbortSignal, stream: boolean): Promise<Response> => {
+  const authorizedRead = useCallback(async (path: string, signal: AbortSignal, stream: boolean, reveal = false): Promise<Response> => {
     const bearer = token.current;
     if (!bearer) throw new RequestFailure('unauthorized');
     const headers = new Headers({ Accept: stream ? 'text/event-stream' : 'application/json', Authorization: `Bearer ${bearer}` });
     const response = await fetch(`/api/v1${path}`, {
-      headers, signal: stream ? signal : AbortSignal.any([signal, AbortSignal.timeout(6_000)]),
+      method: reveal ? 'POST' : 'GET', headers, signal: stream ? signal : AbortSignal.any([signal, AbortSignal.timeout(6_000)]),
       credentials: 'omit', cache: 'no-store', mode: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
     });
     if (response.status === 401) {
@@ -171,6 +171,12 @@ export function SessionProvider({ children, onClear }: Readonly<{ children: Reac
   const read = useCallback(async (path: ReadPath, params: URLSearchParams, signal: AbortSignal) => {
     const query = params.toString();
     const response = await authorizedRead(query ? `${path}?${query}` : path, signal, false);
+    return response.json() as Promise<unknown>;
+  }, [authorizedRead]);
+  const detail = useCallback(async (kind: 'events' | 'pending', id: number | string, reveal: boolean, signal: AbortSignal) => {
+    if (kind === 'events' ? typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 :
+        typeof id !== 'string' || !tokenFormat.test(id)) throw new RequestFailure('unavailable');
+    const response = await authorizedRead(`/${kind}/${id}${reveal ? '/reveal' : ''}`, signal, false, reveal);
     return response.json() as Promise<unknown>;
   }, [authorizedRead]);
   const openStream = useCallback((signal: AbortSignal) => authorizedRead('/stream', signal, true), [authorizedRead]);
@@ -212,7 +218,7 @@ export function SessionProvider({ children, onClear }: Readonly<{ children: Reac
     return () => { window.removeEventListener('pointerdown', interaction); window.removeEventListener('keydown', interaction); };
   }, [state.phase, check]);
 
-  const contextValue = useMemo(() => ({ ...state, pair, refresh, logout, read, openStream }), [state, pair, refresh, logout, read, openStream]);
+  const contextValue = useMemo(() => ({ ...state, pair, refresh, logout, read, openStream, detail }), [state, pair, refresh, logout, read, openStream, detail]);
   return <SessionContext.Provider value={contextValue}>{children}</SessionContext.Provider>
 }
 

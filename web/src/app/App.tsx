@@ -1,4 +1,4 @@
-import { Alert, AppShell, Badge, Burger, Button, Group, Paper, Stack, Text, Title } from '@mantine/core';
+import { Alert, AppShell, Badge, Burger, Button, Group, Paper, SimpleGrid, Stack, Text, Title } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import styles from './App.module.css';
@@ -6,6 +6,9 @@ import { Pairing } from './Pairing';
 import { useSession } from '../api/session';
 import { useLive } from '../api/LiveProvider';
 import { ConsoleNotices } from './Notifications';
+import { SummaryView } from '../features/Summary';
+import { ActivityView } from '../features/Activity';
+import { ApprovalsView } from '../features/Approvals';
 
 const sections = [
   { title: 'Overview', path: '/', description: 'Current policy decisions, activity and pending requests.' },
@@ -30,14 +33,14 @@ export function App() {
       classNames={{ header: styles.header, navbar: styles.navbar, main: styles.main }}
     >
       <AppShell.Header>
-        <Group justify="space-between" className={styles.topbar}>
-          <Group>
+        <Group justify="space-between" wrap="nowrap" gap="xs" className={styles.topbar}>
+          <Group wrap="nowrap" gap="xs">
             <Burger hiddenFrom="sm" opened={navigationOpened} onClick={toggle}
               aria-label="Toggle navigation" aria-expanded={navigationOpened} size="sm" />
             <Text fw={700} className={styles.brand}>fuse<span>.</span></Text>
             <Text size="sm" c="dimmed" visibleFrom="sm">Local console</Text>
           </Group>
-          <Group gap="sm"><Badge color="gray" variant="light" radius="sm">Read-only</Badge>
+          <Group gap="xs" wrap="nowrap"><Badge visibleFrom="xs" color="gray" variant="light" radius="sm">Read-only</Badge>
             {session.phase === 'paired' && <><ConsoleNotices /><Button variant="subtle" size="xs" onClick={() => void session.logout()}>Log out</Button></>}
           </Group>
         </Group>
@@ -111,14 +114,16 @@ function SectionBody({ path }: Readonly<{ path: string }>) {
     </>;
   }
   if (path === '/' && status) {
-    return <Paper withBorder p="lg"><Stack gap="sm">
-      <Title order={2}>Local status</Title>
-      <Text>Mode: <strong>{status.mode}</strong></Text><Text>Profile: <strong>{status.profile}</strong></Text>
-      <Text>Policy: <strong>{status.policy}</strong></Text><Text>Database: <strong>{status.database}</strong></Text>
-      <Text size="sm" c="dimmed">Configured posture, not live harness certification. Additional live views will be connected in the next implementation steps.</Text>
-      <Button variant="default" onClick={() => void session.refresh()}>Refresh status</Button>
-    </Stack></Paper>;
+    return <Stack gap="lg"><Paper withBorder p="lg"><Stack gap="sm">
+      <Group justify="space-between"><Title order={2}>Local status</Title><Button size="xs" variant="default" onClick={() => void session.refresh()}>Refresh status</Button></Group>
+      <SimpleGrid cols={{base:1,xs:2,lg:4}}><Text>Mode: <strong>{status.mode}</strong></Text><Text>Profile: <strong>{status.profile}</strong></Text>
+      <Text>Policy: <strong>{status.policy}</strong></Text><Text>Database: <strong>{status.database}</strong></Text></SimpleGrid>
+      <Text size="sm" c="dimmed">Configured posture, not live harness certification.</Text>
+    </Stack></Paper>{live.connection !== 'disconnected' && <><SummaryView/><ApprovalsView compact/><ActivityView compact/></>}</Stack>;
   }
+  if (path === '/approvals') return <ApprovalsView/>;
+  if (path === '/activity') return <ActivityView/>;
+  if (path === '/statistics') return <SummaryView statistics/>;
   if (path === '/' && !status) return <Alert color="yellow" title="Live data unavailable">Waiting for verified local status. No cached posture is shown as current.</Alert>;
   return <Alert variant="light" color="gray" title="Read-only connection">The local service is connected. This detailed view is not yet available in the current preview.</Alert>;
 }

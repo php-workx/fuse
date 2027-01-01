@@ -41,7 +41,7 @@ export class FrameDecoder {
 
 export function nextInvalidation(previous: FeedFrame | null, frame: FeedFrame): Category[] {
   if (frame.changed.includes('unavailable')) return ['unavailable'];
-  if (!previous || previous.epoch !== frame.epoch || frame.sequence !== previous.sequence + 1 ||
+  if (previous?.epoch !== frame.epoch || frame.sequence !== previous.sequence + 1 ||
       frame.changed.includes('refresh')) return ['refresh'];
   return frame.changed;
 }
