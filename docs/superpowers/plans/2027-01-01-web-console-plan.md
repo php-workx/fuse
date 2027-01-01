@@ -1,8 +1,8 @@
 # Fuse Web Console Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. **Draft for design review; do not begin code or merge this plan until Ronny approves the screen and behavior proposal.** Rebase path/interface assumptions on the actual v0.5.0 baseline before coding.
+> **For agentic workers:** REQUIRED SUB-SKILL: use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. **Owner approved framework and screens; v0.4.0 is next after v0.3.0.** Rebase path/interface assumptions on the stabilized v0.3.0 baseline before coding; use isolated branches and reverify on actual predecessor release before merge. Stage A and B are internal work increments, not separate stable releases.
 
-**Goal:** Deliver a local, secure, responsive web alternative to Fuse's TUI, with live monitoring in v0.6.0 and complete signed pending approvals in v0.7.0.
+**Goal:** Deliver a local, secure, responsive web alternative to Fuse's TUI, with live monitoring and complete signed pending approvals in v0.4.0, as soon as fully verified after v0.3.0.
 
 **Architecture:** Go `net/http` server in the existing binary embeds Vite static assets. A shared monitor read/response service fronts the existing local database and approval manager; React never evaluates policy or constructs grants. A bounded authenticated change stream drives query invalidation, with explicit stale/error states.
 
@@ -10,16 +10,16 @@
 
 ## Global constraints
 
-- Source CLI, TUI/native, policy, hook/run hot path, mandatory floors, signing/verification and one-use semantics stay compatible. No side-effect route before v0.7.0 except auth/logout/local reveal.
+- Source CLI, TUI/native, policy, hook/run hot path, mandatory floors, signing/verification and one-use semantics stay compatible. No side-effect route in Stage A except auth/logout/local reveal.
 - Bind literal `127.0.0.1` only; default OS-assigned ephemeral port, optional explicit port, no wildcard, hostname, LAN, external CORS or proxy; no external telemetry/remote services.
 - Pairing 256-bit single-use code 2 min, 5 failures/min, bearer 256-bit, inactivity 15 min and absolute 8h; sessionStorage same origin only, no raw data persistence; no credentials in URL, logs, CLI args, notification, export or DOM markup.
 - Strict CSP without unsafe-inline scripts/eval, no user HTML. Authenticated requests enforce exact Host, Origin for POST, bearer, Fetch Metadata when present; no CORS, frame-ancestors none; bounded input/read/output/streams and safe generic errors.
 - Pending displayed with expiry, authenticity and scope allowances from server; no actionable incomplete/truncated review; approve once default, deny once, only permitted reusable scope after explicit choice. Response uses existing Manager.CreatePendingApproval path and DB atomic matching; no arbitrary command grants. No automatic mutation retry/optimistic success; runtime consumes independently.
-- v0.6 read-only all users, v0.7 explicit `--read-only` remains. Session expiration/offline/pending gone/competing client disables actions. No policy/config mutation, notifications actions, bulk approval, PWA push, cloud service or remote listener.
+- Stage A read-only all users, Stage B explicit `--read-only` remains. Session expiration/offline/pending gone/competing client disables actions. No policy/config mutation, notifications actions, bulk approval, PWA push, cloud service or remote listener.
 - Bounded API default list 50 max 100; bounded worker pending 250–500ms, summary 2–5s, status 15–30s, heartbeat 5s, stale after 10s; stream cap 4 per session and 16 global; cancellation/backoff and full refresh on gap.
 - Safe exports preserve v2 existing schemas/allowlists; local detail explicit, HMAC/decision key never in DTO, commands never in notifications. Unknown/legacy/dry-run remain distinct; judge agreement not correctness.
 - Full packaged app and Go-only tagged source install without Node. Deterministic pinned bundle tracked and freshness/hash/license checks; existing Go and Sonar quality gates unchanged. Authored TypeScript covered by lint, tests and Sonar LCOV; no fake implementation or static passing tests.
-- Release targets conditional on exact checks and approval. No product work on this branch while owner reviews; docs-only branch never auto-merged.
+- Release target is ASAP after verified v0.3.0, with January 15 a checkpoint not a deadline or minimum date. No public Stage A release. Use isolated feature branches; this docs-only branch is not automatically merged. No gate relaxation.
 
 ## Review focus
 
@@ -36,11 +36,11 @@
 - `internal/monitor/{read,pending,response,health,export}.go` — shared monitor use cases, read models, verified pending snapshots, delegation and response auditing.
 - `internal/db/{web_queries,web_queries_test}.go` — bounded time ranges, cursor, revision/counts queries; existing schema/migration only if proven necessary and reviewed.
 - `internal/approve/{manager,hmac}.go` — narrow exported verification/scope methods using existing private helpers; test in package. Existing pending transaction preserved.
-- `internal/cli/web.go`, help/group wiring; `internal/tui/approvals_view.go` consumes shared response service in v0.7 without changing TUI behavior.
+- `internal/cli/web.go`, help/group wiring; `internal/tui/approvals_view.go` consumes shared response service in Stage B without changing TUI behavior.
 - `web/{package.json,package-lock.json,vite.config.ts,tsconfig.json}`, `web/src/{app,api,components,features,styles,test}/`; `web/tests/e2e/`; `internal/webui/dist/` generated embed, bounded static files and license notices.
 - `docs/schemas/web-api-v1.yaml`, `docs/WEB_CONSOLE.md`, `docs/TRUST_MODEL.md`, README/QUICKSTART/CHANGELOG; justfile, CI, GoReleaser, Sonar configs. Existing exported CLI formats remain compatible.
 
-## v0.6.0 — Read-only local console — January 29 target
+## v0.4.0 Stage A — Read-only local console (internal increment)
 
 ### Task 1 (Mon): Reproducible app shell and embedded distribution
 
@@ -92,7 +92,7 @@
 **Interfaces:** route paths `/`, `/approvals`, `/activity`, `/statistics`; no sensitive detail in URL, data fetch typed via central API client. Chart includes table fallback; review mockup PDFs as visual reference.
 
 - [ ] Red component tests for all states; correct 1,284 synthetic count breakdown, approval-required vs human response, unknown/dry-run and judge agreement labels, empty/loading/error/stale. Filter changes invalidate cursor, dedup events, no raw field in URL/export; select request/detail and read-only handoff.
-- [ ] Implement Mantine dashboard, queue, activity table and inspector, charts, sync-state and time ranges; capped server queries; accessible keyboard/focus/no color-only risk. No in-app approve button in v0.6 (disabled mock handoff labels clearly read-only). Explicit local reveal only and escape control/bidi text.
+- [ ] Implement Mantine dashboard, queue, activity table and inspector, charts, sync-state and time ranges; capped server queries; accessible keyboard/focus/no color-only risk. No in-app approve button in Stage A (disabled mock handoff labels clearly read-only). Explicit local reveal only and escape control/bidi text.
 - [ ] Add responsive nav/cards/tables, 375px/768px/1440px viewport, light/system/dark; test keyboard navigation/dialog focus and axe. Compare charts to source summary fixtures; no fake/static production data.
 - [ ] Run `npm run test`, typecheck/lint, browser tests for filtering/pagination/queue and safe export. Visual check both themes and narrow screen; commit.
 
@@ -105,14 +105,14 @@
 - [ ] Implement settings and health screen with read-only config guidance, generic notification prefs and state changes; privacy defaults, clear errors. Add no remote access/closed tab caveat and local pairing instructions. Ensure contrast, responsive and accessible.
 - [ ] Run unit/browser tests and compare mockups; verify no hidden write routes and disabled UI state. Commit.
 
-### Task 7 (Fri Jan 29): Evaluation and release gate v0.6.0
+### Task 7: Evaluation and internal Stage A acceptance gate
 
 - [ ] Run all new checks and existing `just dev`, Go race/vet/lint/budgets, vulnerability/secret scan, frontend tsc/ESLint/Vitest/Playwright+axe, TS LCOV and Go coverage, CodeQL, Sonar, Codecov; no suppressions. Native Chrome/Firefox/WebKit where supported and Windows/macOS/Linux package smoke; document gaps and defer affected release claims.
 - [ ] Verify paired read-only local package installed via GoReleaser snapshot (all six target builds) and separate clean Go-only module install; strict checksum manifest and formula upgrade path. Browser no external network.
 - [ ] Measure normal overview GET p95 ≤200ms, pending visibility p95 ≤1s, initial load ≤2s on named host, gzip JS/CSS goal ≤500KiB and embedded ≤2MiB, no sustained >10% matched hook regression and classification p95 <150ms; measure rather than claim.
-- [ ] Independent whole exact branch review, address every valid review finding and retest. Check docs privacy/read-only/notifications caveats, CHANGELOG, verified release target and existing release blocker. Only merge/tag if approved and all gates actually green; if missed, defer scope. Release target January 29, not unconditional promise.
+- [ ] Independent whole exact branch review, address every valid review finding and retest. Check docs privacy/read-only/notifications caveats, CHANGELOG, verified release target and existing release blocker. Complete Stage A internal acceptance only when all applicable gates actually green; do not publish or tag Stage A. Advance to Stage B when accepted.
 
-## v0.7.0 — Approval parity — February 5 target
+## v0.4.0 Stage B — Approval parity (complete user-facing release)
 
 ### Task 8 (Mon–Tue): Shared signed response service (TUI + web)
 
@@ -134,22 +134,22 @@
 - [ ] Adversarial end-to-end run against isolated real binary and test DB: hostile page on different loopback port cannot read/submit, wrong Host, invalid Origin, session replay and concurrent POST; tampered DB row and incomplete action refused; no script injection or external requests; notification click only opens console; original runtime definitions unchanged. Integration test normal CLI/TUI continue with browser open/closed.
 - [ ] Browser run across Chromium/Firefox/WebKit and responsive sizes both themes; keyboard/axe; verify p95 submission-to-commit ≤250ms excluding human/runtime. New state screens reviewed against mockups. Commit.
 
-### Task 10 (Fri Feb 5): Approval release certification
+### Task 10: Complete v0.4.0 release certification
 
-- [ ] Entire v0.6 release gate unchanged plus exact approval-focused tests, audit and recommendation semantics, race/replay/expiry counters, read-only mode and runtime consumption. Verify all gate outputs against exact artifact/PR SHA, independent reviewer and no unresolved comments.
+- [ ] Entire Stage A acceptance gate unchanged plus exact approval-focused tests, audit and recommendation semantics, race/replay/expiry counters, read-only mode and runtime consumption. Verify all gate outputs against exact artifact/PR SHA, independent reviewer and no unresolved comments.
 - [ ] Verify packaged and Go-only source install with approval feature, native smoke (where available), release assets and Homebrew formula checks. Native/Windows unsupported claims explicitly noted; no shortcuts or skipped security gate.
 - [ ] Document signed approval behavior, scope/expiry, pairing and session timeout, stale/offline states, no remote access, user-impact of generated bundle and verification evidence. Changelog/release notes and roadmap update.
 - [ ] Merge/release only fully verified with owner-approved design and standing release authorization; if any mandatory assumption fails, keep web approvals read-only and defer launch rather than weakening approval/security controls.
 
 ## Proposed acceptance summary
 
-Demo: start `fuse web` from installed single binary → pair locally → see current stats and pending from isolated real Fuse process → review request in read-only release and use monitor; in follow-up, submit once or deny via web → runtime consumes signed grant, conflicting client sees nonactionable stale/retired row → notifications show generic count, no raw details; stop browser/server and verify Fuse remains operational. Verify Go-only install and package separately. Every release gate is evidence-based; session/local-only security and live coverage caveats are never hidden.
+Demo: start `fuse web` from installed single binary → pair locally → see current stats and pending from isolated real Fuse process → review request in the internal read-only increment and use monitor; in full v0.4.0, submit once or deny via web → runtime consumes signed grant, conflicting client sees nonactionable stale/retired row → notifications show generic count, no raw details; stop browser/server and verify Fuse remains operational. Verify Go-only install and package separately. Every release gate is evidence-based; session/local-only security and live coverage caveats are never hidden.
 
-## Open review decisions
+## Approved direction and validation decisions
 
-1. Does the visual direction and navigation match how you want to monitor/approve? Compact dark-first with light/system mode?
-2. Is the two-stage release (monitoring Jan 29, signed approvals Feb 5) acceptable or should both ship together when fully verified?
-3. Is terminal pairing once per short authenticated session and notification support while browser is open acceptable as the initial local-only experience? Remote mobile/persistent external notifications intentionally separate.
-4. Any additional first-class screen needed? Policy editor and remote provider management deferred until their trust/API designs are approved.
+1. Visual direction and navigation approved; compact dark-first with light/system mode.
+2. Both increments deliver together as v0.4.0 next after v0.3.0. Ship as soon as fully verified, ahead of the January 15 checkpoint if feasible.
+3. Use terminal pairing once per short authenticated session and browser-open notification support as the initial local-only behavior; verify UX in end-to-end testing. Remote mobile/persistent external notifications remain separate.
+4. Preserve approved screens; policy editor and remote provider management deferred until their trust/API designs are approved.
 
-**Next action after approval:** finalize design/spec and exact plan against current integration baseline; unlock implementation according to release train. No source changes have been made for the feature.
+**Next action:** finalize exact implementation interfaces against stabilized v0.3.0 and start Stage A in its own branch as soon as possible. Advance Stage B after Stage A acceptance. Verify v0.2/v0.3 release and Homebrew before integrating/tagging v0.4.0. No product code added by this docs update.

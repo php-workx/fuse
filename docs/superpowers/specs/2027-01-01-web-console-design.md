@@ -1,8 +1,8 @@
 # Fuse local web console — design proposal
 
-**Date:** 2027-01-01 · **Status:** Draft for Ronny's review; no product implementation authorized by this document.  
+**Date:** 2027-01-01 · **Status:** Design direction and screens approved by Ronny, January 1 at 10:55 CET. Prioritized for v0.4.0 next after v0.3.0.  
 **Stack:** Approved in conversation: React, TypeScript, Vite, Mantine, TanStack Query, Go HTTP server.  
-**Targets:** v0.6.0 (January 29): authenticated, read-only console. v0.7.0 (February 5): authenticated approval workflows. Dates are targets, not permission to ship an unverified feature.
+**Target:** v0.4.0 as soon as the complete feature and predecessor releases are verified, ideally before the January 15 checkpoint. Stage A (read-only console) and Stage B (signed approvals) are internal acceptance increments of ONE stable release; no standalone public read-only release. The original mockup date/version labels are superseded; the screens and behavior remain approved.
 
 ## 1. Product intent
 
@@ -11,7 +11,7 @@ A first-class browser alternative to `fuse monitor` (TUI) and native application
 ### Scope and acceptance
 - Local HTTP console launched on demand by `fuse web`; one Go binary, no separate Node server, database, account or cloud service for end users.
 - Overview with live freshness, current posture, decision observations, trends, pending count and priority notifications.
-- Approvals queue, verified request details, remaining lifetime, scopes, response state, grant history and revocation when supported. No approval action in v0.6.0; handoff to TUI/native. v0.7.0 adds approved scopes and deny-once.
+- Approvals queue, verified request details, remaining lifetime, scopes, response state, grant history and revocation when supported. No approval action in internal Stage A; handoff to TUI/native. Stage B adds approved scopes and deny-once; both ship in v0.4.0.
 - Activity, filters, pagination, event inspector, safe JSON export; dedicated statistics (time range, source/agent, evidence status, judge agreement, observed response outcomes).
 - Integrations/health and settings: current mode, profile, effective policy source, schema and integration status; read-only configuration. Local preferences for appearance and alerts.
 - Responsive desktop and same-device mobile viewport layouts; keyboard accessibility, dark/light/system themes, clear stale/loading/empty/error states.
@@ -21,7 +21,7 @@ Not initial scope: LAN/Internet access, mobile companion reaching a different co
 
 ## 2. Current implementation and reuse
 
-This proposal was assessed against main `3f3d5ee41d0dc79184c3944e2f30de53ceb17ff3` (2027-01-01) and the existing weekly roadmap. Revalidate exact interfaces against main when the v0.5.0 milestone completes.
+This proposal was assessed against main `3f3d5ee41d0dc79184c3944e2f30de53ceb17ff3` (2027-01-01) and the existing weekly roadmap. Revalidate exact interfaces against main against the stabilized v0.3.0 predecessor before implementation and again against the actual release commit before merge.
 
 | Existing source | Reuse / necessary extension |
 |---|---|
@@ -54,7 +54,7 @@ Sources: [Mantine Vite guide and MIT license](https://mantine.dev/guides/vite/),
 
 See the separately delivered **Fuse-web-UI-mockups.pdf**, seven synthetic design screens (not working software). All metrics, commands and statuses are illustrative. No live data or actual approvals.
 
-| Screen | v0.6.0 | v0.7.0 |
+| Screen | v0.4.0 Stage A (read-only increment) | v0.4.0 Stage B (full console) |
 |---|---|---|
 | Overview | 24h count and chart; safe/caution/approval/blocked; live pending queue, recent activity, last refresh | Quick navigate to focused request, not one-click approve |
 | Approvals | Oldest-first queue and signed-detail preview; copy TUI command / native handoff where available | Explicit review, approve/deny, allowed scopes; history, revoke, fresh receipt |
@@ -90,7 +90,7 @@ See the separately delivered **Fuse-web-UI-mockups.pdf**, seven synthetic design
                        same-origin loopback browser
 ```
 
-CLI command `fuse web [--listen-port=0] [--no-open] [--read-only]`. Stable explicit port is optional for browser permission persistence; random ephemeral port is default. Always bind literal IPv4 loopback `127.0.0.1`; refuse wildcard/domain/remote bind and no reverse-proxy mode. IPv6 loopback is backlog subject to explicit separate tests. Default foreground process opens tokenless local URL via OS launcher without shell; on failure prints tokenless URL; Ctrl-C cleanly closes clients/listener, not pending requests or grants. No child shell, browser executable from untrusted input or command execution route. `--read-only` disables approval mutation endpoints server-side even in v0.7. v0.6 always read-only. Closing UI does not affect Fuse enforcement. Start/stop not alter mode/policy. Local database not initialized solely by read-only console: no DB -> empty/setup state, lazily open existing valid db; do not generate approval secret/migrate from browser. Startup checks that schema compatible and state owner/permissions follow existing trust model; report mismatch clearly; CLI owns upgrades. Long-running reader uses a new strictly read-only/query-only DB connection and bounded queries with cancellation; do not call the current OpenDB path (which creates/migrates/checkpoints). Preserve existing WAL readers and verify read-only URI handling on all platforms; no new DB on page view, no external database. First-time empty state can recover after Fuse creates DB without server restart. v0.7 requires existing legitimate approval secret; use a read-existing verifier path, never EnsureApprovalSecret from a read-only request; never read secret into browser DTOs. Missing/tampered secret -> approvals disabled, diagnostics visible.
+CLI command `fuse web [--listen-port=0] [--no-open] [--read-only]`. Stable explicit port is optional for browser permission persistence; random ephemeral port is default. Always bind literal IPv4 loopback `127.0.0.1`; refuse wildcard/domain/remote bind and no reverse-proxy mode. IPv6 loopback is backlog subject to explicit separate tests. Default foreground process opens tokenless local URL via OS launcher without shell; on failure prints tokenless URL; Ctrl-C cleanly closes clients/listener, not pending requests or grants. No child shell, browser executable from untrusted input or command execution route. `--read-only` disables approval mutation endpoints server-side in v0.4.0. Stage A always read-only. Closing UI does not affect Fuse enforcement. Start/stop not alter mode/policy. Local database not initialized solely by read-only console: no DB -> empty/setup state, lazily open existing valid db; do not generate approval secret/migrate from browser. Startup checks that schema compatible and state owner/permissions follow existing trust model; report mismatch clearly; CLI owns upgrades. Long-running reader uses a new strictly read-only/query-only DB connection and bounded queries with cancellation; do not call the current OpenDB path (which creates/migrates/checkpoints). Preserve existing WAL readers and verify read-only URI handling on all platforms; no new DB on page view, no external database. First-time empty state can recover after Fuse creates DB without server restart. Stage B requires existing legitimate approval secret; use a read-existing verifier path, never EnsureApprovalSecret from a read-only request; never read secret into browser DTOs. Missing/tampered secret -> approvals disabled, diagnostics visible.
 
 ### Live update strategy
 
@@ -114,9 +114,9 @@ Same-origin JSON `/api/v1`; typed Go DTOs, strict TypeScript runtime shape check
 | GET /api/v1/pending | verified live pending summaries, count, continuation, deadline, display handles, rejected-row aggregate |
 | GET /api/v1/pending/{handle} | verified redacted snapshot + opaque display revision and available scopes; no decision key/signature/HMAC |
 | POST /api/v1/pending/{handle}/reveal | only authenticated explicit request, return complete verified display and current revision or error; raw local data never persists client-side |
-| POST /api/v1/pending/{handle}/response (v0.7) | strict body {revision, decision: approve or deny, scope: once/command/session/forever}; backend matches server-bound exact snapshot, policy-allowed scope, authenticates user and delegates manager; deny scope once |
-| GET /api/v1/grants (v0.7) | verified history states, server-display IDs not authorization keys |
-| POST /api/v1/grants/{handle}/revoke (v0.7) | explicit confirm, re-read verified current record, shared revocation transaction; cannot undo consumed action |
+| POST /api/v1/pending/{handle}/response (Stage B) | strict body {revision, decision: approve or deny, scope: once/command/session/forever}; backend matches server-bound exact snapshot, policy-allowed scope, authenticates user and delegates manager; deny scope once |
+| GET /api/v1/grants (Stage B) | verified history states, server-display IDs not authorization keys |
+| POST /api/v1/grants/{handle}/revoke (Stage B) | explicit confirm, re-read verified current record, shared revocation transaction; cannot undo consumed action |
 | GET /api/v1/stream | authenticated change invalidation frames + heartbeat; no private data in stream |
 
 Response outcomes: 200/202 recorded only after known commit (not proof of claim); 400 invalid JSON/filter/scope; 401 missing/expired session; 403 read-only/invalid origin/disallowed scope; 404 nonexistent or not visible; 409 stale revision/resolved (no fallback/no action); 410 expired; 413 oversized; 429 rate bound; 503 DB/secret/integrity unavailable. Treat 5xx/transport failure after submit as uncertain until refreshed; never auto-retry. Revoke does not imply blocking a previously executing action. API DTO capabilities computed by server; UI never sends trusted risk labels, action content, HMAC, context digest, session ID from pending record, or decision key.
@@ -137,7 +137,7 @@ Assume one OS user with same-user trusted operator. Fuse is not a sandbox and ca
 - Pairing: 256-bit crypto/rand one-time code displayed only in interactive terminal, expires 2 minutes, consumed atomically after success; URL is tokenless, user pastes once; 5 failed attempts per minute per listener and global cap. Never print tokens in ordinary logs or expose pairing in process args/URL. Do not auto-authorize first browser to arrive. To pair another tab or after timeout operator requests fresh code by explicit local terminal operation (foreground prompt); non-tty startup must not write credentials to logs, provide explicit safe manual workflow or refuse pairing. No password/account/cloud.
 - Bearer session generated independently (256 bits), token hash stored server memory, constant-time checks, per exact bind instance. Use sessionStorage per browser origin for only short-lived bearer to survive reload; no cookie (cookies not port-scoped), no localStorage, no sensitive cache persistence. If sessionStorage blocked, in-memory only and require pairing after reload. 15-minute idle / 8-hour absolute expiry (heartbeat alone does not reset user idle); revoke on logout/process stop and terminate streams, clear Query cache and raw detail. Re-pair after expiry. Session tokens never enter query keys, errors, referrers, notifications, logs or copy/export; explicit reveal never cached.
 - Strict CSP script-src 'self' (no unsafe-inline/eval); default-src 'none'; connect-src 'self'; style-src 'self' plus server nonce for necessary injected trusted styles; use static CSS modules, component/chart test for policy compatibility; restrict img/font to same origin/data only if proven necessary, frame-ancestors 'none', form-action 'self', base-uri 'none', object-src 'none'; X-Frame-Options DENY, X-Content-Type-Options nosniff, Referrer-Policy no-referrer, Permissions-Policy restrictive. Authenticated API no-store and static hashed assets cacheable only if public/nonsecret. No service worker, no external origins, no persistent raw data.
-- Hard caps on HTTP read headers/body, per-client rate, streams, JSON result limit, concurrency, poll intervals and timeouts. Request cancellation and graceful shutdown. No state/config modification endpoints except signed response/revocation in v0.7; read-only means no approval secret writes, no DB writes/migrations via HTTP. No unsafe input-based filenames, traversal, debug/profiler expose or unrestricted static directory serving.
+- Hard caps on HTTP read headers/body, per-client rate, streams, JSON result limit, concurrency, poll intervals and timeouts. Request cancellation and graceful shutdown. No state/config modification endpoints except signed response/revocation in Stage B; read-only means no approval secret writes, no DB writes/migrations via HTTP. No unsafe input-based filenames, traversal, debug/profiler expose or unrestricted static directory serving.
 - Security tests exercise hostile foreign origins including another localhost port, DNS-rebinding Host, invalid/expired/replayed/challenge, race double-pair/response, cross-tab/TUI/TTY cancel/expiry, browser script injection, tampered signed snapshots, stale proof, invalid session and scope, network failures, raw/export secret redaction, API version/method/path constraints. Mandatory floors and runtime execution policy remain unchanged.
 
 ## 8. Notifications, statistics and observability
@@ -163,4 +163,4 @@ Proposed measurable targets (acceptance targets, not yet measured): pending visi
 
 ## 10. Decision and next steps
 
-The user has approved framework direction. Request review of navigation and visual mockups, staged read-only/approval milestones, authentication pairing UX, and notifications limited to an open/live browser. The next document is the **draft** staged implementation plan. Confirm the design before any product code, dependency install, API enablement or release implementation. Drafting these documents and mockups does not change current PR #35, main, release tags, policy, approvals or database.
+Ronny approved the proposed framework and screens and requested v0.4.0 immediately after v0.3.0, ahead of the scheduled checkpoint if feasible. Follow the staged implementation plan, revalidate interfaces on the stabilized v0.3.0 baseline, and keep the feature isolated until predecessor release/tap and exact review gates pass. User-facing release includes both stages. This documentation update does not alter main, release tags, policy, approvals or the database.
