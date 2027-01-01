@@ -6,8 +6,10 @@ import { FrameDecoder, nextInvalidation, type FeedFrame, type Category } from '.
 export type PendingItem = { handle: string; created_at: string; expires_at: string; source: string; action_kind: string };
 export type PendingPage = { items: PendingItem[]; database: string; secret: string; rejected_in_page: number; next_cursor?: string };
 type Connection = 'disconnected' | 'connecting' | 'live' | 'stale' | 'unavailable';
-type LiveView = { connection: Connection; pending: PendingPage | undefined; status: LocalStatus | undefined; unread: number; markRead: () => void };
-const disconnected: LiveView = { connection: 'disconnected', pending: undefined, status: undefined, unread: 0, markRead: () => {} };
+type Projection = 'status' | 'pending' | 'events' | 'summary';
+const projections: readonly Projection[] = ['status','pending','events','summary'];
+type LiveView = { connection: Connection; refreshing: ReadonlySet<Projection>; pending: PendingPage | undefined; status: LocalStatus | undefined; unread: number; markRead: () => void };
+const disconnected: LiveView = { connection: 'disconnected', refreshing: new Set(), pending: undefined, status: undefined, unread: 0, markRead: () => {} };
 const LiveContext = createContext<LiveView>(disconnected);
 
 export function decodePending(value: unknown): PendingPage {
@@ -58,23 +60,21 @@ function useConnection(openStream: (signal: AbortSignal) => Promise<Response>, i
     let active: AbortController | undefined;
     let retry: ReturnType<typeof setTimeout>;
     let attempts = 0;
-    let offline = !navigator.onLine;
     function scheduleRetry(delay: number) {
       clearTimeout(retry);
-      if (!stopped && !offline) retry = setTimeout(() => void connect(), delay);
+      if (!stopped) retry = setTimeout(() => void connect(), delay);
     }
     const onOffline = () => {
-      offline = true;
       clearTimeout(retry);
-      active?.abort();
       setConnection('stale');
+      if (active) active.abort();
+      else scheduleRetry(0);
     };
     const onOnline = () => {
-      offline = false;
-      scheduleRetry(0);
+      if (!active) scheduleRetry(0);
     };
     async function connect() {
-      if (stopped || offline) return;
+      if (stopped || active) return;
       const controller = new AbortController();
       active = controller;
       let watchdog: ReturnType<typeof setTimeout>;
@@ -98,7 +98,7 @@ function useConnection(openStream: (signal: AbortSignal) => Promise<Response>, i
           invalidate(changed, resetBaseline);
         });
       } catch { /* Retry only the passive stream, never an action. */ }
-      finally { clearTimeout(watchdog!); controller.abort(); }
+      finally { clearTimeout(watchdog!); controller.abort(); if (active === controller) active = undefined; }
       if (!stopped) {
         setConnection('stale');
         const delay = Math.min(15_000, 500 * 2 ** Math.min(attempts++, 5));
@@ -107,8 +107,8 @@ function useConnection(openStream: (signal: AbortSignal) => Promise<Response>, i
     }
     window.addEventListener('offline', onOffline);
     window.addEventListener('online', onOnline);
-    if (offline) setConnection('stale');
-    else void connect();
+    // Browser online state describes external connectivity, not loopback.
+    void connect();
     return () => {
       stopped = true; active?.abort(); clearTimeout(retry);
       window.removeEventListener('offline', onOffline);
@@ -124,31 +124,59 @@ function ConnectedLive({ children }: Readonly<{ children: ReactNode }>) {
   const [unread, setUnread] = useState(0);
   const known = useRef<Set<string> | null>(null);
   const resetBaseline = useRef(true);
+  const [refreshing, setRefreshing] = useState<ReadonlySet<Projection>>(() => new Set());
+  const queued = useRef(new Map<Projection, { dirty: boolean }>());
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current++; queued.current.clear(); }, []);
+
   const invalidate = useCallback((changed: Category[], reset: boolean) => {
     if (reset) resetBaseline.current = true;
-    if (changed.includes('refresh') || changed.includes('unavailable')) {
-      void client.invalidateQueries({ queryKey: ['console'] });
-    } else {
-      for (const category of changed) {
-        if (category !== 'heartbeat') void client.invalidateQueries({ queryKey: ['console', category] });
-      }
+    const affected = changed.includes('refresh') || changed.includes('unavailable') ?
+      projections : projections.filter(category => changed.includes(category));
+    const epoch = generation.current;
+    for (const category of affected) {
+      const queryKey = ['console', category];
+      // Mark even inactive projections stale. One bounded refresh drain per
+      // category preserves invalidations during initial and subsequent reads.
+      void client.invalidateQueries({ queryKey, refetchType: 'none' });
+      const existing = queued.current.get(category);
+      if (existing) { existing.dirty = true; continue; }
+      const job = { dirty: true };
+      queued.current.set(category, job);
+      setRefreshing(current => new Set([...current, category]));
+      const drain = async () => {
+        while (job.dirty && generation.current === epoch) {
+          job.dirty = false;
+          // Cancel an outstanding initial query explicitly; refetch alone
+          // can reuse its old promise when no cached data is present.
+          await client.cancelQueries({ queryKey });
+          if (generation.current !== epoch) return;
+          await client.invalidateQueries({ queryKey }, { cancelRefetch: false });
+        }
+        if (generation.current !== epoch) return;
+        queued.current.delete(category);
+        setRefreshing(current => {
+          const next = new Set(current); next.delete(category); return next;
+        });
+      };
+      void drain();
     }
   }, [client]);
   const connection = useConnection(session.openStream, invalidate);
   const status = useQuery({
     queryKey: ['console', 'status'],
     queryFn: async ({ signal }) => localStatus(await session.read('/status', new URLSearchParams(), signal)),
-    retry: false, staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false,
+    retry: false, networkMode: 'always', staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false,
     refetchInterval: connection === 'stale' || connection === 'unavailable' ? 5_000 : false,
   });
   const pending = useQuery({
     queryKey: ['console', 'pending'],
     queryFn: async ({ signal }) => decodePending(await session.read('/pending', new URLSearchParams({ limit: '100' }), signal)),
-    retry: false, staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false,
+    retry: false, networkMode: 'always', staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false,
     refetchInterval: connection === 'stale' ? 5_000 : false,
   });
   useEffect(() => {
-    if (pending.data?.database !== 'ready' || pending.data.secret !== 'available' || pending.isError) return;
+    if (connection !== 'live' || refreshing.has('pending') || pending.isStale || pending.data?.database !== 'ready' || pending.data.secret !== 'available' || pending.isError) return;
     const handles = new Set(pending.data.items.map(item => item.handle));
     if (known.current && !resetBaseline.current) {
       const newCount = [...handles].filter(handle => !known.current?.has(handle)).length;
@@ -156,12 +184,12 @@ function ConnectedLive({ children }: Readonly<{ children: ReactNode }>) {
     }
     known.current = handles;
     resetBaseline.current = false;
-  }, [pending.data, pending.dataUpdatedAt, pending.isError]);
+  }, [connection, refreshing, pending.data, pending.dataUpdatedAt, pending.isError, pending.isStale]);
   const markRead = useCallback(() => setUnread(0), []);
   const value = useMemo(() => ({
-    connection, pending: connection === 'live' && !pending.isError ? pending.data : undefined,
-    status: connection === 'live' && !status.isError ? status.data : undefined, unread, markRead,
-  }), [connection, pending.data, pending.isError, status.data, status.isError, unread, markRead]);
+    connection, refreshing, pending: connection === 'live' && !refreshing.has('pending') && !pending.isStale && !pending.isError ? pending.data : undefined,
+    status: connection === 'live' && !refreshing.has('status') && !status.isStale && !status.isError ? status.data : undefined, unread, markRead,
+  }), [connection, refreshing, pending.data, pending.isError, pending.isStale, status.data, status.isError, status.isStale, unread, markRead]);
   return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>;
 }
 

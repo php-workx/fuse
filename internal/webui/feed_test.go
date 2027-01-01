@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -244,5 +245,18 @@ func TestAuthenticatedSSEClosesAfterLogout(t *testing.T) {
 	case <-closed:
 	case <-time.After(2 * time.Second):
 		t.Fatal("logout did not close SSE connection")
+	}
+}
+
+func TestHeartbeatRefreshesOverflowPendingPages(t *testing.T) {
+	overflow := monitor.RevisionSnapshot{PendingOverflow: true}
+	if got := heartbeatChanges(&overflow, false); !slices.Equal(got, []string{"heartbeat", "pending"}) {
+		t.Fatalf("overflow heartbeat %v", got)
+	}
+	if got := heartbeatChanges(&overflow, true); !slices.Equal(got, []string{"heartbeat"}) {
+		t.Fatalf("unavailable heartbeat %v", got)
+	}
+	if got := heartbeatChanges(nil, false); !slices.Equal(got, []string{"heartbeat"}) {
+		t.Fatalf("ordinary heartbeat %v", got)
 	}
 }

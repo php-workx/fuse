@@ -32,8 +32,9 @@ supported. Other devices (including a phone) cannot access this server directly.
   session. The server holds only hashes in memory. Pairing is rate-limited to five
   failed attempts in a rolling minute, with bounded sessions and connections.
 - Browser session storage holds only the bearer, to survive reload in the same
-  tab. If storage is unavailable, pairing is memory-only. Loss of verified
-  connectivity removes the persisted bearer; local logout always clears it.
+  tab. If storage is unavailable, pairing is memory-only. A failed authenticated
+  session check removes the persisted bearer; ordinary stream interruptions
+  mark data stale without clearing the bearer. Local logout always clears it.
   Sessions expire after 15 minutes without user interaction or eight hours
   absolutely. Background refresh never renews idle expiry. Re-pair after expiry.
 - All private routes require bearer authentication and the exact loopback Host.

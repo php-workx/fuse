@@ -1,6 +1,6 @@
 import { Alert, Badge, Button, Group, Modal, Paper, Stack, Table, Text, Title } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSession } from '../api/session';
 import { decodePending, useLive, type PendingItem } from '../api/LiveProvider';
 import { Reveal } from './Activity';
@@ -20,11 +20,13 @@ export function ApprovalsView({compact=false}:Readonly<{compact?:boolean}>) {
   const session=useSession(),live=useLive();
   const [cursor,setCursor]=useState<string|null>(null);
   const [selected,setSelected]=useState<string|null>(null);
+  const verified=live.connection==='live' && live.pending?.database==='ready' && live.pending.secret==='available';
+  useEffect(()=>{if(!verified)setSelected(null);},[verified]);
   const next=useQuery({queryKey:['console','pending','page',cursor],
     queryFn:async({signal})=>decodePending(await session.read('/pending',new URLSearchParams({limit:'100',cursor:cursor??''}),signal)),
-    enabled:!!cursor&&live.connection==='live'&&live.pending?.secret==='available',retry:false,staleTime:Infinity,gcTime:30_000,
+    enabled:!!cursor&&verified,retry:false,networkMode:'always',staleTime:Infinity,gcTime:30_000,
     refetchOnWindowFocus:false,refetchOnReconnect:false});
-  const continuation=next.isError ? undefined : next.data;
+  const continuation=verified && !live.refreshing.has('pending') && !next.isError && !next.isStale ? next.data : undefined;
   const page=cursor ? continuation : live.pending;
   const item=page?.items.find(i=>i.handle===selected);
   if(live.connection!=='live' || !page) return <Stack><Alert title="Pending requests unavailable" color="yellow">Wait for a verified current queue.</Alert>

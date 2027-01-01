@@ -41,8 +41,10 @@ func (d *ReadDB) EventText(ctx context.Context, id int64) (ReadEventText, error)
 		return ReadEventText{}, ErrReadQuery
 	}
 	var e ReadEventText
-	row := d.db.QueryRowContext(ctx, `SELECT substr(COALESCE(command,''),1,16384), substr(COALESCE(reason,''),1,16384),
- substr(COALESCE(cwd,''),1,16384), substr(COALESCE(workspace_root,''),1,16384),
+	row := d.db.QueryRowContext(ctx, `SELECT COALESCE(CAST(substr(CAST(COALESCE(command,'') AS BLOB),1,16384) AS TEXT),''),
+ COALESCE(CAST(substr(CAST(COALESCE(reason,'') AS BLOB),1,16384) AS TEXT),''),
+ COALESCE(CAST(substr(CAST(COALESCE(cwd,'') AS BLOB),1,16384) AS TEXT),''),
+ COALESCE(CAST(substr(CAST(COALESCE(workspace_root,'') AS BLOB),1,16384) AS TEXT),''),
  (length(CAST(COALESCE(command,'') AS BLOB))>16384 OR length(CAST(COALESCE(reason,'') AS BLOB))>16384 OR
  length(CAST(COALESCE(cwd,'') AS BLOB))>16384 OR length(CAST(COALESCE(workspace_root,'') AS BLOB))>16384) FROM events WHERE id=?`, id)
 	err := row.Scan(&e.Command, &e.Reason, &e.Cwd, &e.Workspace, &e.Truncated)

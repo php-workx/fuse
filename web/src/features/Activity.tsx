@@ -103,12 +103,13 @@ export function ActivityView({compact=false}:Readonly<{compact?:boolean}>) {
   const limit=compact?5:50;
   const query=useQuery({queryKey:['console','events',filters,before,limit,fixedWindow],
     queryFn:async({signal})=>decodeEventPage(await session.read('/events',params(filters,before,limit,fixedWindow),signal)),
-    enabled:live.connection==='live' && live.status?.database==='ready',retry:false,staleTime:Infinity,gcTime:30_000,
+    enabled:live.connection==='live' && live.status?.database==='ready',retry:false,networkMode:'always',staleTime:Infinity,gcTime:30_000,
     refetchOnWindowFocus:false,refetchOnReconnect:false});
   const update=(key:keyof Filters,value:string|null)=>{
     setFilters(previous=>({...previous,[key]:value??''}));setBefore(null);setFixedWindow(undefined);setHistory([]);setSelected(null);
   };
-  const page=query.data;
+  const refreshing=live.refreshing.has('events') || query.isStale;
+  const page=refreshing ? undefined : query.data;
   const current=page?.events.find(event=>event.id===selected);
   if(live.connection!=='live' || live.status?.database!=='ready') return <Alert color="yellow" title="Activity unavailable">Waiting for verified local event data.</Alert>;
   return <Paper p="md" withBorder><Stack>
@@ -121,7 +122,7 @@ export function ActivityView({compact=false}:Readonly<{compact?:boolean}>) {
       <Select label="Analysis" placeholder="All evidence" data={choices(analyses)} value={filters.analysis_status||null} onChange={value=>update('analysis_status',value)} clearable/>
     </SimpleGrid>}
     {query.isError && <Alert title="Unable to read events" color="yellow">Refresh or review the local service status.</Alert>}
-    {query.isPending && <Skeleton height={100} aria-label="Loading events"/>}
+    {(query.isPending || refreshing) && !query.isError && <Skeleton height={100} aria-label="Loading events"/>}
     {page && !query.isError && <EventTable events={page.events} onSelect={setSelected}/>}
     {!compact && <Group justify="space-between">
       <Button variant="default" disabled={!history.length} onClick={()=>{const previous=history.at(-1)??null;setBefore(previous);if(previous===null){setFixedWindow(undefined);}setHistory(items=>items.slice(0,-1));setSelected(null);}}>Previous</Button>

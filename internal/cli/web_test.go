@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/php-workx/fuse/internal/config"
 )
 
@@ -17,7 +19,7 @@ func TestWebCLIReadOnlyHelpAndNonInteractive(t *testing.T) {
 		}
 	}
 	t.Setenv("FUSE_HOME", t.TempDir())
-	if !shouldSkipProfileMigrationNotice(webCmd) {
+	if !shouldSkipProfileMigrationNotice(&cobra.Command{Use: "web"}) {
 		t.Fatal("web startup may mutate profile marker")
 	}
 	if !isTerminal(int(os.Stdin.Fd())) || !isTerminal(int(os.Stdout.Fd())) {

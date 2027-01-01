@@ -116,19 +116,20 @@ function SectionBody({ path,openNotices }: Readonly<{ path: string;openNotices:(
       <Pairing />
     </>;
   }
-  if (path === '/' && status) {
-    return <Stack gap="lg"><Paper withBorder p="lg"><Stack gap="sm">
+  if (path === '/') {
+    return <Stack gap="lg">{status ? <><Paper withBorder p="lg"><Stack gap="sm">
       <Group justify="space-between"><Title order={2}>Local status</Title><Button size="xs" variant="default" onClick={() => void session.refresh()}>Refresh status</Button></Group>
       <SimpleGrid cols={{base:1,xs:2,lg:4}}><Text>Mode: <strong>{status.mode}</strong></Text><Text>Profile: <strong>{status.profile}</strong></Text>
       <Text>Policy: <strong>{status.policy}</strong></Text><Text>Database: <strong>{status.database}</strong></Text></SimpleGrid>
       <Text size="sm" c="dimmed">Configured posture, not live harness certification.</Text>
-    </Stack></Paper><HealthWarnings status={status}/>{live.connection !== 'disconnected' && <><SummaryView/><ApprovalsView compact/><ActivityView compact/></>}</Stack>;
+    </Stack></Paper><HealthWarnings status={status}/></> :
+      <Alert color="yellow" title="Live data unavailable">Waiting for verified local status. No cached posture is shown as current.</Alert>}
+      {live.connection !== 'disconnected' && <><SummaryView/><ApprovalsView compact/><ActivityView compact/></>}</Stack>;
   }
   if (path === '/approvals') return <ApprovalsView/>;
   if (path === '/activity') return <ActivityView/>;
   if (path === '/integrations') return <IntegrationView/>;
   if (path === '/settings') return <SettingsView openNotices={openNotices}/>;
   if (path === '/statistics') return <SummaryView statistics/>;
-  if (path === '/' && !status) return <Alert color="yellow" title="Live data unavailable">Waiting for verified local status. No cached posture is shown as current.</Alert>;
   return <Alert variant="light" color="gray" title="Read-only connection">The local service is connected. This detailed view is not yet available in the current preview.</Alert>;
 }

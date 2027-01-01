@@ -73,15 +73,16 @@ export function SummaryView({ statistics = false }: Readonly<{ statistics?: bool
   const [range,setRange] = useState<TimeRange>('24h');
   const query = useQuery({ queryKey:['console','summary',range],
     queryFn:async ({signal}) => decodeSummary(await session.read('/summary',new URLSearchParams({range}),signal)),
-    enabled:live.connection === 'live' && live.status?.database === 'ready', retry:false, staleTime:Infinity, gcTime:60_000,
+    enabled:live.connection === 'live' && live.status?.database === 'ready', retry:false, networkMode:'always', staleTime:Infinity, gcTime:60_000,
     refetchOnWindowFocus:false, refetchOnReconnect:false });
-  const summary = query.data;
+  const refreshing=live.refreshing.has('summary') || query.isStale;
+  const summary = refreshing ? undefined : query.data;
   const ready = live.connection === 'live' && live.status?.database === 'ready' && !query.isError && summary && !summary.stale;
   return <Stack>
     <Group justify="space-between"><Title order={2}>{statistics ? 'Decision statistics' : 'Policy overview'}</Title>
       <SegmentedControl aria-label="Time range" value={range} onChange={value => setRange(value as TimeRange)}
         data={[{label:'24h',value:'24h'},{label:'7d',value:'7d'},{label:'30d',value:'30d'}]}/></Group>
-    <SummaryState summary={summary} loading={query.isPending} error={query.isError} connection={live.connection} database={live.status?.database}/>
+    <SummaryState summary={summary} loading={query.isPending || refreshing} error={query.isError} connection={live.connection} database={live.status?.database}/>
     {ready && <>{statistics&&<ExportButton kind='stats' params={new URLSearchParams({range})}/>}<DecisionMetrics summary={summary}/>
       <Trend summary={summary}/>
       {statistics && <><SimpleGrid cols={{base:1,sm:2}}>

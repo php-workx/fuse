@@ -7,7 +7,8 @@ import signal
 import subprocess
 import tempfile
 import time
-import urllib.request
+import socket
+from urllib.parse import urlparse
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
@@ -206,6 +207,10 @@ with tempfile.TemporaryDirectory(prefix='fuse-web-smoke-') as tmp:
             except subprocess.TimeoutExpired:server.kill();server.wait()
         os.close(master)
     assert server.returncode==0, 'server did not stop gracefully'
-    try: urllib.request.urlopen(url,timeout=1);raise AssertionError('listener still open')
-    except (OSError,urllib.error.URLError):pass
+    endpoint=urlparse(url)
+    try:
+        with socket.create_connection((endpoint.hostname,endpoint.port),timeout=1):
+            raise AssertionError('listener still open')
+    except ConnectionRefusedError:
+        pass
     print('Ctrl-C stopped listener; isolated test state only.')

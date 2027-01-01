@@ -6,6 +6,7 @@ import { SESSION_KEY,SessionProvider,useSession } from '../api/session';
 import { LiveProvider } from '../api/LiveProvider';
 import { ActivityView } from './Activity';
 import { ApprovalsView } from './Approvals';
+import { SummaryView } from './Summary';
 
 const token='A'.repeat(43),handle='B'.repeat(43),epoch='C'.repeat(43);
 const now='2027-01-01T12:00:00Z',from='2026-12-31T12:00:00Z';
@@ -16,7 +17,7 @@ const pending={handle,created_at:now,expires_at:view.idle_expires_at,source:'hoo
 const json=(body:unknown,code=200)=>new Response(JSON.stringify(body),{status:code});
 const detail={command:'private inert fixture',reason:'local review',cwd:'/local',workspace:'',complete:true};
 function Protected({children}:Readonly<{children:React.ReactNode}>) { return useSession().phase==='paired'?children:null; }
-function mount(node:React.ReactNode,extra:(path:string,init?:RequestInit)=>Response|undefined) {
+function mount(node:React.ReactNode,extra:(path:string,init?:RequestInit)=>Response|Promise<Response>|undefined) {
   sessionStorage.setItem(SESSION_KEY,token);
   let stream:ReadableStreamDefaultController<Uint8Array>;
   const send=(sequence:number,changed:string[])=>stream.enqueue(new TextEncoder().encode('data: '+JSON.stringify({epoch,sequence,changed,server_now:now})+'\n\n'));
@@ -85,4 +86,45 @@ it('drops pending sensitive details when another client resolves the row and cle
   await act(async()=>send(2,['pending']));
   await waitFor(()=>expect(sessionStorage.getItem(SESSION_KEY)).toBeNull());
   await waitFor(()=>expect(client.getQueryCache().getAll()).toHaveLength(0));
+});
+
+it('never shows a cached continuation when the current first-page verifier is unavailable',async()=>{
+  const cursor='D'.repeat(43),second={...pending,handle:'E'.repeat(43),action_kind:'native_file'};
+  let secret='available';
+  const {send}=mount(<ApprovalsView/>,path=>{
+    if(path==='/api/v1/pending?limit=100')return json({items:[pending],database:'ready',secret,rejected_in_page:0,next_cursor:cursor});
+    if(path.includes('cursor='+cursor))return json({items:[second],database:'ready',secret:'available',rejected_in_page:0});
+  });
+  await screen.findByRole('button',{name:'Next page'});
+  fireEvent.click(screen.getByRole('button',{name:'Next page'}));
+  expect(await screen.findByText('native_file')).toBeVisible();
+  secret='unavailable';
+  await act(async()=>send(1,['pending']));
+  await screen.findByRole('button',{name:'Return to first page'});
+  expect(screen.queryByText('native_file')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button',{name:'Review request'})).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button',{name:'Return to first page'}));
+  expect(await screen.findByText('Queue not verified')).toBeVisible();
+});
+
+it('refreshes an initial summary invalidated while a read is outstanding',async()=>{
+  let resolveInitial:((r:Response)=>void)|undefined;
+  let changed=false;
+  const summary=(total:number)=>json({from,until:now,as_of:now,stale:false,total,approval_required:0,observed_approvals:0,observed_denials:0,dry_run:0,
+    by_decision:{SAFE:total},by_effective_decision:{SAFE:total},by_source:{hook:total},by_agent:{claude:total},by_analysis_status:{complete:total},
+    by_policy_state:{primary:total},by_source_agent:{'hook/claude':total},approval_by_source_agent:{},analysis_by_source_agent:{'hook/claude / complete':total},
+    buckets:[{start:from,count:total}],unknown_bucket:0,judge:{evaluated:0,comparable:0,agreed:0,errors:0,applied:0,latency_samples:0,average_latency_ms:0}});
+  const {send}=mount(<SummaryView/>,path=>{
+    if(path.startsWith('/api/v1/summary?')){
+      if(changed)return summary(2);
+      return new Promise<Response>(resolve=>{resolveInitial=resolve;});
+    }
+  });
+  await waitFor(()=>expect(resolveInitial).toBeDefined());
+  changed=true;
+  await act(async()=>send(1,['summary']));
+  await act(async()=>resolveInitial?.(summary(1)));
+  await screen.findByText('Total observations');
+  expect(screen.getAllByText('2',{exact:true}).length).toBeGreaterThan(0);
+  expect(screen.queryByText('1',{exact:true})).not.toBeInTheDocument();
 });

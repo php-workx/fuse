@@ -9,8 +9,8 @@ Use Node and npm versions pinned in `.node-version` and `package.json`.
 
 ```sh
 npm ci --ignore-scripts
-npm run check
 npm run build
+npm run check
 ```
 
 Vite emits the tracked bundle in `../internal/webui/dist`. A separate

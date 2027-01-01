@@ -204,8 +204,16 @@ export function SessionProvider({ children, onClear }: Readonly<{ children: Reac
 
   useEffect(() => {
     if (!state.view && state.phase !== 'offline') return;
-    const remaining = leaseDeadline.current ? Math.max(0, leaseDeadline.current - Date.now()) : 15 * 60_000;
-    const timer = window.setTimeout(() => clear('Session expired. Request a fresh pairing code.'), remaining);
+    const fallbackDeadline = Date.now() + 15 * 60_000;
+    let timer: number;
+    const checkDeadline = () => {
+      // A renewal can finish its session request while status is still
+      // outstanding. The old timer must honor the updated verified lease.
+      const remaining = (leaseDeadline.current || fallbackDeadline) - Date.now();
+      if (remaining <= 0) clear('Session expired. Request a fresh pairing code.');
+      else timer = window.setTimeout(checkDeadline, remaining);
+    };
+    checkDeadline();
     return () => window.clearTimeout(timer);
   }, [state.view, state.phase, clear]);
 

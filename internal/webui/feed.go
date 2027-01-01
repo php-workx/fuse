@@ -182,7 +182,7 @@ func (f *changeFeed) run(ctx context.Context) {
 			f.broker.publish(changed...)
 		case <-heartbeatTicker.C:
 			if f.auth.activeCount() > 0 {
-				f.broker.publish("heartbeat")
+				f.broker.publish(heartbeatChanges(previous, unavailable)...)
 			}
 		case <-statusTicker.C:
 			if f.auth.activeCount() > 0 {
@@ -204,4 +204,13 @@ func revisionChanges(previous *monitor.RevisionSnapshot, current monitor.Revisio
 		changed = append(changed, "pending")
 	}
 	return changed
+}
+
+// Only the first bounded page is fingerprinted. While pending rows overflow,
+// a shared heartbeat also refreshes continuation pages (not every poll).
+func heartbeatChanges(previous *monitor.RevisionSnapshot, unavailable bool) []string {
+	if previous != nil && previous.PendingOverflow && !unavailable {
+		return []string{"heartbeat", "pending"}
+	}
+	return []string{"heartbeat"}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/php-workx/fuse/internal/approve"
+	"github.com/php-workx/fuse/internal/config"
 	"github.com/php-workx/fuse/internal/core"
 	"github.com/php-workx/fuse/internal/db"
 )
@@ -216,5 +217,105 @@ func TestMonitorStatusDoesNotRefreshPolicy(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("status created state directory")
+	}
+}
+
+func TestMonitorSummaryReadyMissingAndInvalidWindow(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state", "fuse.db")
+	reader := NewReader(path, filepath.Join(dir, "key"))
+	now := time.Now()
+	window := db.ReadWindow{From: now.Add(-time.Hour), Until: now.Add(time.Hour)}
+	empty, err := reader.Summary(ctx, window)
+	if err != nil || empty.Total != 0 || empty.Buckets == nil {
+		t.Fatalf("missing summary: %+v %v", empty, err)
+	}
+	if _, err = os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+		t.Fatalf("summary created state: %v", err)
+	}
+	if _, err = reader.Summary(ctx, db.ReadWindow{}); !errors.Is(err, db.ErrReadQuery) {
+		t.Fatalf("invalid range: %v", err)
+	}
+	writer, err := db.OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	for _, decision := range []string{"SAFE", "APPROVAL", "BLOCKED"} {
+		if err = writer.LogEvent(&db.EventRecord{Command: "synthetic private", Source: "hook", Decision: decision}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	summary, err := reader.Summary(ctx, window)
+	if err != nil || summary.Total != 3 || summary.ApprovalRequired != 1 || summary.ByEffectiveDecision["BLOCKED"] != 1 {
+		t.Fatalf("summary %+v %v", summary, err)
+	}
+	invalid := NewReader(filepath.Join(dir, "not-a-db"), filepath.Join(dir, "key"))
+	if err = os.WriteFile(invalid.databasePath, []byte("not SQLite"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = invalid.Summary(ctx, window); err == nil {
+		t.Fatal("corrupt database treated as an empty summary")
+	}
+}
+
+func TestMonitorInventoryProviderCopyAndLocalMode(t *testing.T) {
+	t.Setenv("FUSE_HOME", t.TempDir())
+	dir := os.Getenv("FUSE_HOME")
+	reader := NewReader(filepath.Join(dir, "state", "fuse.db"), filepath.Join(dir, "state", "key"))
+	with := reader.WithInventory(func(_ context.Context, cfg *config.Config) IntegrationInventory {
+		if cfg == nil {
+			t.Fatal("valid default config absent")
+		}
+		inventory := UnknownInventory()
+		inventory.Codex.State = "configured"
+		inventory.Codex.Mode = "fallback"
+		return inventory
+	})
+	if status := reader.Status(context.Background()); status.Integrations.Codex.State != "unavailable" {
+		t.Fatal("original reader mutated")
+	}
+	if status := with.Status(context.Background()); status.Integrations.Codex.Mode != "fallback" || status.Integrations.LiveCertification != "unverified" {
+		t.Fatalf("provider missing %+v", status)
+	}
+	if err := config.EnsureDirectories(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config.EnabledMarkerPath(), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status := with.Status(context.Background()); status.Mode != "enabled" {
+		t.Fatalf("enabled mode: %+v", status)
+	}
+	if err := os.WriteFile(config.DryRunMarkerPath(), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status := with.Status(context.Background()); status.Mode != "enabled" {
+		t.Fatalf("enabled overrides dry-run marker: %+v", status)
+	}
+	if err := os.Remove(config.EnabledMarkerPath()); err != nil {
+		t.Fatal(err)
+	}
+	if status := with.Status(context.Background()); status.Mode != "dry_run" {
+		t.Fatalf("dry run mode: %+v", status)
+	}
+}
+
+func TestMonitorRevealEventPreservesEmbeddedNUL(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "db")
+	database, err := db.OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err = database.LogEvent(&db.EventRecord{Command: "echo before\x00; echo after", Reason: "left\x00right", Decision: "SAFE", Source: "hook"}); err != nil {
+		t.Fatal(err)
+	}
+	reader := NewReader(path, filepath.Join(dir, "key"))
+	detail, err := reader.RevealEvent(context.Background(), 1)
+	if err != nil || !detail.Complete || !strings.Contains(detail.Command, `before\u0000; echo after`) || !strings.Contains(detail.Reason, `left\u0000right`) {
+		t.Fatalf("incomplete or silently shortened projection: %+v %v", detail, err)
 	}
 }

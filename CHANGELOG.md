@@ -46,6 +46,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Add an embedded, local-only web console with authenticated pairing, live
+  invalidations, decision statistics, event inspection, privacy-safe exports,
+  static integration health and verified pending-request review. The development
+  preview is read-only, with web responses and revocation gated on the remaining
+  signed approval work. Browser notifications require explicit permission. (#36)
 - Profile-aware `fuse test classify --json` and read-only event replay with
   structural/effective decisions, bounded evidence, comparable unique-key
   denominators and explicit exclusions. Add bounded classifier fuzzing and
