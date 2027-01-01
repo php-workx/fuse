@@ -124,7 +124,7 @@ export function ActivityView({compact=false}:Readonly<{compact?:boolean}>) {
     {query.isPending && <Skeleton height={100} aria-label="Loading events"/>}
     {page && !query.isError && <EventTable events={page.events} onSelect={setSelected}/>}
     {!compact && <Group justify="space-between">
-      <Button variant="default" disabled={!history.length} onClick={()=>{const previous=history.at(-1)??null;setBefore(previous);if(previous===null)setFixedWindow(undefined);setHistory(items=>items.slice(0,-1));setSelected(null);}}>Previous</Button>
+      <Button variant="default" disabled={!history.length} onClick={()=>{const previous=history.at(-1)??null;setBefore(previous);if(previous===null){setFixedWindow(undefined);}setHistory(items=>items.slice(0,-1));setSelected(null);}}>Previous</Button>
       <Button variant="default" disabled={!page?.next_before||!page.window||query.isError} onClick={()=>{if(page?.next_before&&page.window){setFixedWindow(page.window);setHistory(items=>[...items,before]);setBefore(page.next_before);setSelected(null);}}}>Next</Button>
     </Group>}
     {current && !query.isError && <Inspector key={current.id} event={current} onClose={()=>setSelected(null)}/>}

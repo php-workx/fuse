@@ -179,6 +179,14 @@ with tempfile.TemporaryDirectory(prefix='fuse-web-smoke-') as tmp:
                 expect(page.get_by_text('Updates: stale',exact=True)).to_be_visible(timeout=15000)
                 context.set_offline(False)
                 expect(page.get_by_text('Live updates',exact=True)).to_be_visible(timeout=15000)
+                # A live socket without heartbeats must become stale too.
+                # Suspend only this synthetic child server, always resume it.
+                os.kill(server.pid, signal.SIGSTOP)
+                try:
+                    expect(page.get_by_text('Updates: stale',exact=True)).to_be_visible(timeout=15000)
+                finally:
+                    os.kill(server.pid, signal.SIGCONT)
+                expect(page.get_by_text('Live updates',exact=True)).to_be_visible(timeout=15000)
                 expect(page.get_by_role('button',name='Notifications, 0 new')).to_be_visible()
             finally:
                 if proc.poll() is None: proc.terminate()

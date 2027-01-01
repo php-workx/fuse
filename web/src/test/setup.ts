@@ -22,7 +22,7 @@ Object.defineProperty(window, 'matchMedia', {
 if (typeof ResizeObserver === 'undefined') {
   Object.defineProperty(globalThis, 'ResizeObserver', {
     configurable: true, value: class {
-      private targets = new Set<Element>();
+      private readonly targets = new Set<Element>();
       observe(target: Element) { this.targets.add(target); }
       unobserve(target: Element) { this.targets.delete(target); }
       disconnect() { this.targets.clear(); }

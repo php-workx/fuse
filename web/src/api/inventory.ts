@@ -6,9 +6,9 @@ export type IntegrationInventory = {
   mcp:{state:string;proxy_count:number};
   live_certification:'unverified';
 };
-const states=['configured','partial','unconfigured','missing','unavailable','invalid','disabled'];
+const states=new Set(['configured','partial','unconfigured','missing','unavailable','invalid','disabled']);
 function state(value:unknown):string {
-  if(typeof value!=='string'||!states.includes(value))throw new Error('Invalid integration status');
+  if(typeof value!=='string'||!states.has(value))throw new Error('Invalid integration status');
   return value;
 }
 function bool(value:unknown):boolean {

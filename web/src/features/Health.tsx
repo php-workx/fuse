@@ -3,7 +3,9 @@ import { useSession, type LocalStatus } from '../api/session';
 import { useLive } from '../api/LiveProvider';
 
 function ConfiguredBadge({state}:Readonly<{state:string}>) {
-  const color=state==='configured'?'green':state==='partial'||state==='invalid'||state==='disabled'?'yellow':'gray';
+  const warning=state==='partial'||state==='invalid'||state==='disabled';
+  const subduedColor=warning?'yellow':'gray';
+  const color=state==='configured'?'green':subduedColor;
   return <Badge color={color} variant="light">{state}</Badge>;
 }
 

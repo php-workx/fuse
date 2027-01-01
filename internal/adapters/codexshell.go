@@ -43,6 +43,11 @@ func generateSessionID() string {
 }
 
 func RunCodexShellServer(stdin io.Reader, stdout io.Writer) error {
+	return runCodexShellServer(context.Background(), stdin, stdout)
+}
+
+func runCodexShellServer(parent context.Context, stdin io.Reader, stdout io.Writer) error {
+	drainTimeout, postCancelTimeout := codexDrainTimeout, codexDrainPostCancel
 	reader := bufio.NewReader(stdin)
 	sessionID := generateSessionID()
 	transport, err := detectCodexShellTransport(reader)
@@ -53,7 +58,7 @@ func RunCodexShellServer(stdin io.Reader, stdout io.Writer) error {
 		return err
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	writer := &codexShellWriter{writer: bufio.NewWriter(stdout), transport: transport}
 	var wg sync.WaitGroup
@@ -83,10 +88,18 @@ func RunCodexShellServer(stdin io.Reader, stdout io.Writer) error {
 
 	// Wait for in-flight requests to complete naturally, then cancel
 	// any stragglers (kills child processes via exec.CommandContext).
-	waitGroupWithTimeout(&wg, codexDrainTimeout)
+	drained := waitGroupWithTimeout(&wg, drainTimeout)
 	cancel()
-	// Brief extra drain after cancel to let goroutines finish writing responses.
-	waitGroupWithTimeout(&wg, codexDrainPostCancel)
+	// Give cancelled requests a bounded opportunity to report their result.
+	if !drained && !waitGroupWithTimeout(&wg, postCancelTimeout) {
+		// If a real pipe is blocked, break its pending write before sealing.
+		if output, ok := stdout.(interface{ SetWriteDeadline(time.Time) error }); ok {
+			_ = output.SetWriteDeadline(time.Now())
+		}
+	}
+	// The caller may reuse or read its output immediately after return.
+	// Stragglers from a cancelled request must never write to it afterwards.
+	writer.seal()
 	return nil
 }
 
@@ -468,11 +481,15 @@ type codexShellWriter struct {
 	mu        sync.Mutex
 	writer    *bufio.Writer
 	transport codexShellTransport
+	sealed    bool
 }
 
 func (w *codexShellWriter) writeResponse(msg jsonRPCMessage) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.sealed {
+		return io.ErrClosedPipe
+	}
 	data, err := encodeJSONRPC(msg)
 	if err != nil {
 		return err
@@ -480,13 +497,21 @@ func (w *codexShellWriter) writeResponse(msg jsonRPCMessage) error {
 	return writeCodexShellPayload(w.writer, data, w.transport)
 }
 
+func (w *codexShellWriter) seal() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.sealed = true
+}
+
 // waitGroupWithTimeout blocks until all goroutines in wg finish or timeout
 // elapses. Used for bounded drain during shutdown.
-func waitGroupWithTimeout(wg *sync.WaitGroup, timeout time.Duration) {
+func waitGroupWithTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
 	select {
 	case <-done:
+		return true
 	case <-time.After(timeout):
+		return false
 	}
 }
