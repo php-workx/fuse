@@ -13,7 +13,7 @@ export function Notices({ connection, pendingCount, truncated, unread, markRead,
   const [permission, setPermission] = useState<NotificationPermission>(() => supported ? Notification.permission : 'denied');
   const [enabled, setEnabled] = useState(false);
   useEffect(() => {
-    if (opened && supported) {
+    if (opened && typeof Notification !== 'undefined') {
       setPermission(Notification.permission);
       if (Notification.permission !== 'granted') setEnabled(false);
     }
@@ -28,7 +28,7 @@ export function Notices({ connection, pendingCount, truncated, unread, markRead,
   useEffect(() => {
     const count = unread - previous.current;
     previous.current = unread;
-    if (!enabled || !supported || Notification.permission !== 'granted' || count <= 0 || connection !== 'live') return;
+    if (!enabled || count <= 0 || connection !== 'live' || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
     try {
       active.current?.close();
       const notice = new Notification('Fuse: pending authorization', { body: `${count} new verified request${count === 1 ? '' : 's'}. Open the local console to review.` });
@@ -39,7 +39,7 @@ export function Notices({ connection, pendingCount, truncated, unread, markRead,
   useEffect(() => () => active.current?.close(), []);
 
   const enable = async () => {
-    if (!supported) return;
+    if (typeof Notification === 'undefined') return;
     try {
       const result = await Notification.requestPermission();
       setPermission(result);

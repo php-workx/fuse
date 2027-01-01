@@ -46,20 +46,86 @@ func (a *authStore) grantHandle(id sessionID, item monitor.GrantSummary, allowRe
 		}
 		entry = handleEntry{localID: item.LocalID(), tag: item.LocalTag(), expires: now.Add(grantHandleTTL)}
 	}
-	if allowRevoke && item.Revocable {
-		if entry.revision == "" {
-			revision, err := randomToken()
-			if err != nil {
-				return grantItem{}, err
-			}
-			entry.revision = revision
-		}
-	} else {
+	if !allowRevoke || !item.Revocable {
 		entry.revision = ""
 	}
 	s.grantHandles[handle] = entry
 	s.grantByLocal[local] = handle
-	return grantItem{GrantSummary: item, Handle: handle, Revision: entry.revision}, nil
+	return grantItem{GrantSummary: item, Handle: handle}, nil
+}
+
+// Explicit grant reveal invalidates the previous revision and reserves a
+// generation before reading sensitive metadata.
+func (a *authStore) beginGrantReveal(id sessionID, handle string) (handleEntry, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.now()
+	a.prune(now)
+	s := a.sessions[id]
+	if s == nil {
+		return handleEntry{}, errUnauthorized
+	}
+	entry, ok := s.grantHandles[handle]
+	if !ok || !now.Before(entry.expires) {
+		return handleEntry{}, errHandle
+	}
+	entry.revealGeneration++
+	entry.revision = ""
+	s.grantHandles[handle] = entry
+	return entry, nil
+}
+
+func (a *authStore) finishGrantReveal(id sessionID, handle string, previous handleEntry, canRevoke bool) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.now()
+	a.prune(now)
+	s := a.sessions[id]
+	if s == nil {
+		return "", errUnauthorized
+	}
+	entry, ok := s.grantHandles[handle]
+	if !ok || !now.Before(entry.expires) {
+		return "", errHandle
+	}
+	if entry.tag != previous.tag || entry.revealGeneration != previous.revealGeneration {
+		return "", errStaleRevision
+	}
+	if !canRevoke {
+		return "", nil
+	}
+	revision, err := randomToken()
+	if err != nil {
+		return "", err
+	}
+	entry.revision = revision
+	s.grantHandles[handle] = entry
+	return revision, nil
+}
+
+func (h *Handler) grantReveal(w http.ResponseWriter, r *http.Request, id sessionID, handle string) {
+	entry, err := h.auth.beginGrantReveal(id, handle)
+	if err != nil {
+		readError(w, err)
+		return
+	}
+	detail, err := h.reader.RevealGrant(r.Context(), entry.localID, entry.tag)
+	if err != nil {
+		readError(w, err)
+		return
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+	revision, err := h.auth.finishGrantReveal(id, handle, entry, !h.readOnly && detail.Summary.Revocable)
+	if err != nil {
+		readError(w, err)
+		return
+	}
+	writeJSON(w, 200, struct {
+		monitor.GrantDetail
+		Summary grantItem `json:"summary"`
+	}{detail, grantItem{GrantSummary: detail.Summary, Handle: handle, Revision: revision}})
 }
 
 func (a *authStore) withGrantRevision(id sessionID, handle, revision string, revoke func(handleEntry) error) error {
@@ -103,8 +169,8 @@ func (h *Handler) grantsRoute(w http.ResponseWriter, r *http.Request, id session
 		return
 	}
 	items := make([]grantItem, 0, len(page.Items))
-	for _, item := range page.Items {
-		wire, err := h.auth.grantHandle(id, item, !h.readOnly)
+	for i := range page.Items {
+		wire, err := h.auth.grantHandle(id, page.Items[i], !h.readOnly)
 		if err != nil {
 			readError(w, err)
 			return
@@ -122,17 +188,17 @@ func (h *Handler) grantRevoke(w http.ResponseWriter, r *http.Request, id session
 		webError(w, 403, "read_only", "Console is read-only")
 		return
 	}
-	if !mutationBody(w, r) {
+	if !boundedJSONBody(w, r) {
 		return
 	}
 	fields, err := decodeStringFields(r.Body, "revision", "confirm")
 	if err != nil {
-		invalidMutation(w, err)
+		invalidJSONBody(w, err)
 		return
 	}
 	_, valid := tokenID(fields["revision"])
 	if !valid || fields["confirm"] != "revoke" {
-		invalidMutation(w, db.ErrReadQuery)
+		invalidJSONBody(w, db.ErrReadQuery)
 		return
 	}
 	err = h.auth.withGrantRevision(id, handle, fields["revision"], func(entry handleEntry) error {

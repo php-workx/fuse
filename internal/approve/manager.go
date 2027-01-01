@@ -362,7 +362,7 @@ func (m *Manager) createApproval(ctx context.Context, decisionKey, decision, sco
 		return err
 	}
 	a.HMAC = signRecord(m.secret, a)
-	return m.db.CreateApprovalRecordContext(ctx, a, req, m.verifyApproval)
+	return m.db.CreateApprovalRecordWithDisplay(ctx, a, req, grantDisplay(m.secret, a, req), m.verifyApproval)
 }
 
 func validateRecord(a db.Approval) error {

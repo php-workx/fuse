@@ -241,6 +241,36 @@ paths:
                   database: {type: string, enum: [missing, ready]}
                   secret: {type: string, enum: [unknown, available, unavailable]}
                   rejected_in_page: {type: integer, minimum: 0}
+  /api/v1/grants/{handle}/reveal:
+    parameters:
+      - name: handle
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/OpaqueToken'}
+    post:
+      description: Explicit local verified operation/context reveal. No raw detail in history lists. Only writable current grants receive a one-use revocation revision.
+      responses:
+        '200':
+          description: Verified grant detail with availability and completeness; legacy grants may have no retained display
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/ReviewText'}
+                  - type: object
+                    required: [summary, available, action_kind]
+                    properties:
+                      summary:
+                        allOf:
+                          - {$ref: '#/components/schemas/GrantSummary'}
+                          - type: object
+                            properties:
+                              revision: {$ref: '#/components/schemas/OpaqueToken'}
+                      available: {type: boolean}
+                      action_kind: {type: string, enum: ['', shell, native_file, mcp_tool]}
+        '404': {description: Handle unavailable}
+        '409': {description: Grant changed or reveal superseded}
+        '503': {description: Local state unavailable or failed integrity verification}
   /api/v1/grants/{handle}/revoke:
     parameters:
       - name: handle
@@ -248,7 +278,7 @@ paths:
         required: true
         schema: {$ref: '#/components/schemas/OpaqueToken'}
     post:
-      description: Explicitly revoke a verified current unconsumed grant. Does not undo a claimed operation.
+      description: Explicitly revoke a verified current unconsumed grant using the one-use display revision from its reveal. Does not undo a claimed operation.
       requestBody:
         required: true
         content:
@@ -490,10 +520,10 @@ components:
     ApprovalScope: {type: string, enum: [once, command, session, forever]}
     GrantSummary:
       type: object
-      required: [handle, decision, scope, status, created_at, expires_at, revocable]
+      required: [handle, reference, decision, scope, status, created_at, expires_at, revocable]
       properties:
         handle: {$ref: '#/components/schemas/OpaqueToken'}
-        revision: {$ref: '#/components/schemas/OpaqueToken'}
+        reference: {type: string, pattern: '^[a-f0-9]{24}$'}
         decision: {type: string, enum: [APPROVAL, BLOCKED]}
         scope: {$ref: '#/components/schemas/ApprovalScope'}
         status: {type: string, enum: [recorded, active, consumed, expired]}

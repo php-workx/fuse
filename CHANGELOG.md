@@ -50,7 +50,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   invalidations, decision statistics, event inspection, privacy-safe exports,
   static integration health and verified pending-request review. Signed browser
   approval/denial and grant revocation share the TUI transaction authority;
-  `--read-only` disables mutations. Browser notifications require explicit permission. (#36)
+  grant history uses separately authenticated operation details and stable
+  references, with explicit reveal before revoke. Additive schema v10 preserves
+  existing grants; local TUI invalid-grant repair is separate from signed
+  revocation. `--read-only` disables mutations. Browser notifications require
+  explicit permission. (#36)
 - Profile-aware `fuse test classify --json` and read-only event replay with
   structural/effective decisions, bounded evidence, comparable unique-key
   denominators and explicit exclusions. Add bounded classifier fuzzing and

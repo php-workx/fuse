@@ -158,11 +158,12 @@ it('requires explicit reveal, approves once by default, and reports only recorde
 
 it('requires explicit grant revocation and does not offer revocation on consumed history',async()=>{
   const revision='D'.repeat(42)+'A',grantHandle='E'.repeat(42)+'A',consumedHandle='F'.repeat(42)+'A';
-  const grant={handle:grantHandle,revision,decision:'APPROVAL',scope:'command',status:'active',created_at:now,expires_at:view.idle_expires_at,revocable:true};
-  const consumed={...grant,handle:consumedHandle,revision:undefined,status:'consumed',revocable:false};
+  const grant={handle:grantHandle,reference:'a'.repeat(24),decision:'APPROVAL',scope:'command',status:'active',created_at:now,expires_at:view.idle_expires_at,revocable:true};
+  const consumed={...grant,handle:consumedHandle,reference:'b'.repeat(24),status:'consumed',revocable:false};
   let grants=[grant,consumed],requests=0;
   mount(<ApprovalsView/>,(path,init)=>{
     if(path==='/api/v1/grants?limit=100')return json({items:grants,database:'ready',secret:'available',rejected_in_page:0});
+    if(path==='/api/v1/grants/'+grantHandle+'/reveal')return json({...detail,available:true,action_kind:'shell',summary:{...grant,revision}});
     if(path==='/api/v1/grants/'+grantHandle+'/revoke'){
       requests++;
       expect(JSON.parse(String(init?.body))).toEqual({revision,confirm:'revoke'});
@@ -174,6 +175,10 @@ it('requires explicit grant revocation and does not offer revocation on consumed
   expect(await screen.findAllByRole('button',{name:'Review revocation'})).toHaveLength(1);
   fireEvent.click(screen.getByRole('button',{name:'Review revocation'}));
   expect(requests).toBe(0);
+  expect(screen.getByRole('button',{name:'Revoke grant'})).toBeDisabled();
+  expect(screen.queryByText(detail.command)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button',{name:'Reveal grant operation'}));
+  expect(await screen.findByText(detail.command)).toBeVisible();
   fireEvent.click(screen.getByRole('button',{name:'Revoke grant'}));
   expect(await screen.findByText('Grant revoked')).toBeVisible();
   expect(requests).toBe(1);
@@ -181,13 +186,13 @@ it('requires explicit grant revocation and does not offer revocation on consumed
 });
 
 it('requires explicit reusable-scope confirmation and never retries an uncertain response',async()=>{
-  let posts=0;
+  let posts=0,body:unknown;
   const revision='D'.repeat(42)+'A';
   mount(<ApprovalsView/>,(path,init)=>{
     if(path==='/api/v1/pending/'+handle+'/reveal')return json({...detail,summary:{handle},revision,scopes:['once','command','forever']});
     if(path==='/api/v1/pending/'+handle+'/response'){
       posts++;
-      expect(JSON.parse(String(init?.body))).toEqual({revision,decision:'approve',scope:'forever'});
+      body=JSON.parse(String(init?.body));
       throw new Error('connection lost after submission');
     }
   },true);
@@ -200,6 +205,7 @@ it('requires explicit reusable-scope confirmation and never retries an uncertain
   fireEvent.click(screen.getByRole('button',{name:'Approve forever'}));
   expect(await screen.findByText('Response outcome unknown')).toBeVisible();
   expect(posts).toBe(1);
+  expect(body).toEqual({revision,decision:'approve',scope:'forever'});
   expect(screen.queryByText(detail.command)).not.toBeInTheDocument();
 });
 
@@ -222,4 +228,27 @@ it('does not approve an incomplete display and permits only explicit once denial
   expect(await screen.findByText('Response recorded')).toBeVisible();
   expect(screen.getByText(/audit observation is unavailable/)).toBeVisible();
   expect(posts).toBe(1);
+});
+
+it('confirms an older grant by its reference and reports uncertain revocation without retry',async()=>{
+  const revision='D'.repeat(42)+'A',grantHandle='E'.repeat(42)+'A';
+  const grant={handle:grantHandle,reference:'a'.repeat(24),decision:'APPROVAL',scope:'command',status:'active',created_at:now,expires_at:view.idle_expires_at,revocable:true};
+  const bodies:unknown[]=[];
+  mount(<ApprovalsView/>,(path,init)=>{
+    if(path==='/api/v1/grants?limit=100')return json({items:[grant],database:'ready',secret:'available',rejected_in_page:0});
+    if(path==='/api/v1/grants/'+grantHandle+'/reveal')return json({available:false,complete:false,command:'',reason:'',cwd:'',workspace:'',action_kind:'',summary:{...grant,revision}});
+    if(path==='/api/v1/grants/'+grantHandle+'/revoke'){
+      bodies.push(JSON.parse(String(init?.body)));
+      throw new Error('lost connection');
+    }
+  },true);
+  fireEvent.click(await screen.findByRole('button',{name:'Review revocation'}));
+  expect(screen.getByText('Reference: '+grant.reference)).toBeVisible();
+  fireEvent.click(screen.getByRole('button',{name:'Reveal grant operation'}));
+  expect(await screen.findByText('Operation unavailable')).toBeVisible();
+  expect(screen.getByRole('button',{name:'Revoke grant'})).toBeDisabled();
+  fireEvent.click(screen.getByRole('checkbox',{name:'I explicitly confirm this grant reference despite incomplete operation details'}));
+  fireEvent.click(screen.getByRole('button',{name:'Revoke grant'}));
+  expect(await screen.findByText('Revocation outcome unknown')).toBeVisible();
+  expect(bodies).toEqual([{revision,confirm:'revoke'}]);
 });

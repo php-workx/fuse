@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/php-workx/fuse/internal/approve"
@@ -99,5 +100,69 @@ func TestVerifiedGrantReadAndRevokeExact(t *testing.T) {
 	}
 	if _, err := reader.GrantRow(ctx, b.ID); err != nil {
 		t.Fatalf("tampered grant was removed: %v", err)
+	}
+}
+
+func TestGrantDisplayAndLocalRepairTransactions(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.db")
+	writer, err := db.OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	key, err := db.EnsureSecret(filepath.Join(dir, "secret.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := approve.NewManager(writer, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := manager.QueueApprovalRequest(ctx, approve.ApprovalRequest{DecisionKey: core.AuthorizationKeyV2(key, false, "fixture"), Command: "echo harmless", Source: "hook", ActionKind: "shell"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt, err := manager.RespondPending(ctx, request, core.DecisionApproval, "forever", approve.ResponseWeb, "strict"); err != nil || !receipt.Recorded {
+		t.Fatalf("response %+v %v", receipt, err)
+	}
+	reader, err := db.OpenReadDB(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	rows, err := reader.GrantRows(ctx, 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("grants %+v %v", rows, err)
+	}
+	grant := rows[0].Grant
+	display, err := reader.GrantDisplay(ctx, grant.ID)
+	if err != nil || approve.VerifiedGrantDisplay(key, grant, display) != nil {
+		t.Fatalf("display %+v %v", display, err)
+	}
+	if err := manager.RepairInvalidGrant(ctx, grant); !errors.Is(err, db.ErrGrantStillValid) {
+		t.Fatalf("repaired valid grant %v", err)
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec("UPDATE approval_display SET command=? WHERE grant_id=?", strings.Repeat("x", db.MaxGrantDisplayField+1), grant.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.GrantDisplay(ctx, grant.ID); !errors.Is(err, db.ErrReadQuery) {
+		t.Fatalf("oversized display %v", err)
+	}
+	if _, err := raw.Exec("UPDATE approvals SET hmac='damaged' WHERE id=?", grant.ID); err != nil {
+		t.Fatal(err)
+	}
+	grant.HMAC = ""
+	if err := manager.RepairInvalidGrant(ctx, grant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.GrantDisplay(ctx, grant.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("repair retained display %v", err)
 	}
 }

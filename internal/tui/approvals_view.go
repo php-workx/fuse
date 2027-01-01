@@ -50,7 +50,7 @@ type ApprovalsModel struct {
 	focus              approvalFocus
 	scopeSelect        bool   // waiting for scope keypress after 'a'
 	resolvingPendingID string // scoped pending action awaiting refresh
-	confirming         string // "delete", "purge", or ""
+	confirming         string // "delete", "repair", "purge", or ""
 	confirmGrant       db.Approval
 	statusMsg          string         // transient footer message
 	showDetail         bool           // detail panel open for history item
@@ -207,9 +207,26 @@ func (m ApprovalsModel) handleActionKey(k tea.Key) (ApprovalsModel, tea.Cmd) {
 			return m, nil
 		}
 	case key.Matches(k, keys.Delete):
-		if m.focus == focusHistory && len(m.approvals) > 0 {
+		if m.focus == focusHistory && m.historyIdx >= 0 && m.historyIdx < len(m.approvals) {
+			grant := m.approvals[m.historyIdx]
+			status, _ := approvalStatus(&grant, m.clock())
+			if status != "PENDING" {
+				m.statusMsg = "Only a current unconsumed grant can be revoked"
+				return m, nil
+			}
 			m.confirming = "delete"
-			m.confirmGrant = m.approvals[m.historyIdx]
+			m.confirmGrant = grant
+			return m, nil
+		}
+	case key.Matches(k, keys.Repair):
+		if m.focus == focusHistory && m.historyIdx >= 0 && m.historyIdx < len(m.approvals) {
+			grant := m.approvals[m.historyIdx]
+			if grant.ConsumedAt != nil {
+				m.statusMsg = "Consumed history can be purged, not repaired"
+				return m, nil
+			}
+			m.confirming = "repair"
+			m.confirmGrant = grant
 			return m, nil
 		}
 	case key.Matches(k, keys.BulkPurge):
@@ -268,6 +285,12 @@ func (m *ApprovalsModel) handleActionResult(msg tea.Msg) {
 		} else {
 			m.statusMsg = "Revoked"
 		}
+	case repairResultMsg:
+		if msg.err != nil {
+			m.statusMsg = errMsgPrefix + msg.err.Error()
+		} else {
+			m.statusMsg = "Invalid grant removed; request fresh authorization"
+		}
 	case purgeResultMsg:
 		if msg.err != nil {
 			m.statusMsg = errMsgPrefix + msg.err.Error()
@@ -286,6 +309,8 @@ func (m ApprovalsModel) handleConfirm(k tea.Key) (ApprovalsModel, tea.Cmd) {
 		switch action {
 		case "delete":
 			return m, m.deleteCmd(m.confirmGrant)
+		case "repair":
+			return m, m.repairCmd(m.confirmGrant)
 		case "purge":
 			return m, m.purgeCmd()
 		default:
@@ -363,6 +388,7 @@ func (m ApprovalsModel) renderDetail(a *db.Approval) string {
 	b.WriteString("  Approval Detail\n")
 	b.WriteString("  " + strings.Repeat("─", max(m.width-6, 0)) + "\n")
 	fmt.Fprintf(&b, "  ID:           %s\n", sanitize(a.ID))
+	fmt.Fprintf(&b, "  Reference:    %s\n", db.GrantReference(a.ID))
 	fmt.Fprintf(&b, "  Decision Key: %s\n", sanitize(a.DecisionKey))
 	fmt.Fprintf(&b, "  Decision:     %s\n", sanitize(a.Decision))
 	fmt.Fprintf(&b, "  Scope:        %s\n", sanitize(a.Scope))
@@ -523,6 +549,9 @@ func (m ApprovalsModel) renderConfirmation() string {
 	switch m.confirming {
 	case "delete":
 		b.WriteString(styleError.Render(fmt.Sprintf("  Revoke approval %s? [y/n]", shorten(m.confirmGrant.ID, 8))))
+	case "repair":
+		message := fmt.Sprintf("  Remove invalid approval %s? Fresh authorization required. Valid grants are refused. [y/n]", shorten(m.confirmGrant.ID, 8))
+		b.WriteString(styleError.Render(message))
 	case "purge":
 		b.WriteString(styleError.Render("  Purge all expired/consumed? [y/n]"))
 	default:
@@ -539,7 +568,7 @@ func (m ApprovalsModel) FilterInfo() string {
 	if m.focus == focusPending {
 		return " [pending]"
 	}
-	return " [history]"
+	return " [history] x revoke · R repair invalid · X purge"
 }
 
 func (m *ApprovalsModel) moveCursor(delta int) {
@@ -597,6 +626,8 @@ type denyResultMsg struct {
 type deleteResultMsg struct {
 	err error
 }
+
+type repairResultMsg struct{ err error }
 
 type purgeResultMsg struct {
 	deleted int64
@@ -656,6 +687,17 @@ func (m ApprovalsModel) deleteCmd(grant db.Approval) tea.Cmd {
 			return deleteResultMsg{err: err}
 		}
 		return deleteResultMsg{err: mgr.RevokeGrant(context.Background(), grant)}
+	}
+}
+
+func (m ApprovalsModel) repairCmd(grant db.Approval) tea.Cmd {
+	database := m.database
+	return func() tea.Msg {
+		mgr, err := approve.NewManager(database, m.secret)
+		if err != nil {
+			return repairResultMsg{err: err}
+		}
+		return repairResultMsg{err: mgr.RepairInvalidGrant(context.Background(), grant)}
 	}
 }
 

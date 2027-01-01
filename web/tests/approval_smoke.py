@@ -16,8 +16,11 @@ from playwright.sync_api import sync_playwright, expect
 
 repo = Path(__file__).resolve().parents[2]
 binary = str(Path(os.environ["FUSE_WEB_BINARY"]).resolve())
+engine = os.environ.get("FUSE_WEB_BROWSER","chromium")
+assert engine in ("chromium","firefox","webkit"), "Unsupported browser engine"
 browser_options = {"headless": True}
 if browser_path := os.environ.get("FUSE_CHROMIUM_PATH"):
+    assert engine=="chromium", "FUSE_CHROMIUM_PATH only supports chromium"
     browser_options["executable_path"] = str(Path(browser_path).resolve())
 
 with tempfile.TemporaryDirectory(prefix="fuse-web-approval-") as tmp:
@@ -47,7 +50,7 @@ with tempfile.TemporaryDirectory(prefix="fuse-web-approval-") as tmp:
         url = re.search(rb"Fuse console: (http://127\.0\.0\.1:[0-9]+)", data).group(1).decode()
         code = re.search(rb"Pairing code: ([A-Za-z0-9_-]{43})", data).group(1).decode()
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(**browser_options)
+            browser = getattr(pw,engine).launch(**browser_options)
             context = browser.new_context(viewport={"width": 1200, "height": 900})
             page = context.new_page()
             requests, errors = [], []
@@ -167,9 +170,19 @@ with tempfile.TemporaryDirectory(prefix="fuse-web-approval-") as tmp:
                 page.get_by_role("button",name="Approve once",exact=True).click()
                 expect(page.get_by_text("Recorded (awaiting claim)",exact=True)).to_be_visible(timeout=8000)
                 page.get_by_role("button",name="Review revocation").click()
+                expect(page.get_by_role("button",name="Revoke grant")).to_be_disabled()
+                page.get_by_role("button",name="Reveal grant operation").click()
+                expect(page.get_by_text("echo fuse-web-action-revoke",exact=True)).to_be_visible(timeout=5000)
                 audit("explicit revocation confirmation")
                 page.get_by_role("button",name="Revoke grant").click()
                 expect(page.get_by_text("Grant revoked",exact=True)).to_be_visible(timeout=5000)
+                # Wait for a new successful verified history response after the
+                # commit; a hidden stale table does not prove revocation.
+                with page.expect_response(lambda r: "/api/v1/grants?" in r.url and r.status==200) as refreshed:
+                    page.get_by_role("button",name="Refresh history").click()
+                history=refreshed.value.json()
+                assert all(item["status"]!="recorded" for item in history["items"]), "revoked grant remains recorded"
+                expect(page.get_by_text("Consumed",exact=True).first).to_be_visible(timeout=5000)
                 expect(page.get_by_text("Recorded (awaiting claim)",exact=True)).to_have_count(0,timeout=5000)
             finally:
                 os.kill(frozen.pid,signal.SIGCONT)

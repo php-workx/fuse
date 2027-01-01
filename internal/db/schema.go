@@ -29,6 +29,7 @@ var migrationSteps = []migrationStep{
 	{"6", applyV7, "7"},
 	{"7", applyV8, "8"},
 	{"8", applyV9, "9"},
+	{"9", applyV10, "10"},
 }
 
 func currentSchemaVersion() string {
@@ -307,3 +308,21 @@ func applyV9(db schemaExecutor) error {
 
 // SchemaVersion is the version actually stored in the opened database.
 func (d *DB) SchemaVersion() (string, error) { return readSchemaVersion(d.db) }
+
+// applyV10 retains separately authenticated local review text for new grants.
+// Existing grants and their signatures are untouched.
+func applyV10(db schemaExecutor) error {
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS approval_display (
+   grant_id TEXT PRIMARY KEY REFERENCES approvals(id) ON DELETE CASCADE,
+   command TEXT NOT NULL, reason TEXT NOT NULL, cwd TEXT NOT NULL,
+   workspace_root TEXT NOT NULL, action_kind TEXT NOT NULL, hmac TEXT NOT NULL
+  )`,
+		`UPDATE schema_meta SET value='10' WHERE key='version'`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}

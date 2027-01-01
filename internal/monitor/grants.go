@@ -13,6 +13,7 @@ import (
 
 type GrantSummary struct {
 	localID, localTag string
+	Reference         string  `json:"reference"`
 	Decision          string  `json:"decision"`
 	Scope             string  `json:"scope"`
 	Status            string  `json:"status"`
@@ -41,7 +42,7 @@ func grantSummary(key []byte, row *db.ReadGrantRow) (GrantSummary, error) {
 		return GrantSummary{}, err
 	}
 	return GrantSummary{
-		localID: a.ID, localTag: a.HMAC, Decision: a.Decision, Scope: a.Scope, Status: status,
+		localID: a.ID, localTag: a.HMAC, Reference: db.GrantReference(a.ID), Decision: a.Decision, Scope: a.Scope, Status: status,
 		CreatedAt: a.CreatedAt, ExpiresAt: a.ExpiresAt, Revocable: status == "active" || status == "recorded",
 	}, nil
 }
@@ -121,4 +122,71 @@ func (r *Reader) RevokeGrant(ctx context.Context, id, tag string) error {
 		return err
 	}
 	return manager.RevokeGrant(ctx, row.Grant)
+}
+
+// GrantDetail contains sensitive local display text only after explicit reveal.
+// Missing legacy display metadata is distinguishable from failed integrity.
+type GrantDetail struct {
+	Summary    GrantSummary `json:"summary"`
+	Available  bool         `json:"available"`
+	Command    string       `json:"command"`
+	Reason     string       `json:"reason"`
+	Cwd        string       `json:"cwd"`
+	Workspace  string       `json:"workspace"`
+	ActionKind string       `json:"action_kind"`
+	Complete   bool         `json:"complete"`
+}
+
+func (r *Reader) RevealGrant(ctx context.Context, id, tag string) (GrantDetail, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	database, err := db.OpenReadDB(ctx, r.databasePath)
+	if err != nil {
+		return GrantDetail{}, err
+	}
+	defer database.Close()
+	key, err := db.ReadExistingApprovalSecret(r.secretPath)
+	if err != nil {
+		return GrantDetail{}, approve.ErrPendingIntegrity
+	}
+	defer clear(key)
+	row, err := database.GrantRow(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return GrantDetail{}, db.ErrGrantNotCurrent
+	}
+	if err != nil {
+		return GrantDetail{}, err
+	}
+	summary, err := grantSummary(key, &row)
+	if err != nil {
+		return GrantDetail{}, err
+	}
+	if summary.LocalTag() != tag {
+		return GrantDetail{}, db.ErrGrantNotCurrent
+	}
+	result := GrantDetail{Summary: summary}
+	display, err := database.GrantDisplay(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return result, nil
+	}
+	if err != nil {
+		return GrantDetail{}, err
+	}
+	if err := approve.VerifiedGrantDisplay(key, row.Grant, display); err != nil {
+		return GrantDetail{}, err
+	}
+	result.Available = true
+	result.Complete = true
+	for _, field := range []struct {
+		value string
+		dest  *string
+	}{
+		{display.Command, &result.Command}, {display.Reason, &result.Reason}, {display.Cwd, &result.Cwd}, {display.WorkspaceRoot, &result.Workspace},
+	} {
+		text, complete := reviewText(field.value)
+		*field.dest = text
+		result.Complete = result.Complete && complete
+	}
+	result.ActionKind = display.ActionKind
+	return result, nil
 }

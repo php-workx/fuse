@@ -38,7 +38,7 @@ func TestWebReaderNeverCreatesOrMigrates(t *testing.T) {
 	if err := writer.db.QueryRow("SELECT value FROM schema_meta WHERE key='version'").Scan(&version); err != nil || version != "8" {
 		t.Fatalf("schema mutated: %s %v", version, err)
 	}
-	if _, err := writer.db.Exec("UPDATE schema_meta SET value='9' WHERE key='version'"); err != nil {
+	if _, err := writer.db.Exec("UPDATE schema_meta SET value=? WHERE key='version'", currentSchemaVersion()); err != nil {
 		t.Fatal(err)
 	}
 	reader, err := OpenReadDB(ctx, path)

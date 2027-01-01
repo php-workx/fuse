@@ -2,6 +2,7 @@ package approve
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"sync"
@@ -117,5 +118,64 @@ func TestVerifiedGrantStatusRejectsTamperedAndMalformedRecords(t *testing.T) {
 				t.Fatal("tampered grant verified")
 			}
 		})
+	}
+}
+
+func TestRepairInvalidGrantIsSeparateAndAllowsFreshReview(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	database, err := db.OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	key := make([]byte, 32)
+	manager, err := NewManager(database, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decisionKey := core.AuthorizationKeyV2(key, false, "repair fixture")
+	if err := manager.CreateApproval(decisionKey, "APPROVAL", "forever", ""); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := database.ListApprovals(10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("history %+v %v", rows, err)
+	}
+	expected := rows[0]
+	if err := manager.RepairInvalidGrant(ctx, expected); !errors.Is(err, db.ErrGrantStillValid) {
+		t.Fatalf("valid grant repaired %v", err)
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec("UPDATE approvals SET hmac='damaged' WHERE id=?", expected.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.ConsumeApproval(decisionKey, ""); err == nil {
+		t.Fatal("tampered grant did not fail closed")
+	}
+	if err := manager.RevokeGrant(ctx, expected); err == nil {
+		t.Fatal("ordinary revoke removed invalid grant")
+	}
+	stale := expected
+	stale.Scope = "command"
+	if err := manager.RepairInvalidGrant(ctx, stale); !errors.Is(err, db.ErrGrantNotCurrent) {
+		t.Fatalf("stale repair %v", err)
+	}
+	if err := manager.RepairInvalidGrant(ctx, expected); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.RepairInvalidGrant(ctx, expected); !errors.Is(err, db.ErrGrantNotCurrent) {
+		t.Fatalf("replayed repair %v", err)
+	}
+	p, err := manager.QueueApprovalRequest(ctx, ApprovalRequest{DecisionKey: decisionKey, Command: "echo harmless", Source: "hook", ActionKind: "shell"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt, err := manager.RespondPending(ctx, p, core.DecisionApproval, "once", ResponseTUI, "strict"); err != nil || !receipt.Recorded {
+		t.Fatalf("fresh review %+v %v", receipt, err)
 	}
 }

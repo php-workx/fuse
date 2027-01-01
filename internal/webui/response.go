@@ -16,7 +16,28 @@ import (
 
 var errStaleRevision = errors.New("display revision is no longer current")
 
-func (a *authStore) revealRevision(id sessionID, handle, tag string) (string, error) {
+// beginReveal reserves a generation before any database reads; a late response
+// from an abandoned review cannot supersede a newer explicit reveal.
+func (a *authStore) beginReveal(id sessionID, handle string) (handleEntry, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.now()
+	a.prune(now)
+	s := a.sessions[id]
+	if s == nil {
+		return handleEntry{}, errUnauthorized
+	}
+	entry, ok := s.handles[handle]
+	if !ok || !now.Before(entry.expires) {
+		return handleEntry{}, errHandle
+	}
+	entry.revealGeneration++
+	entry.revision = ""
+	s.handles[handle] = entry
+	return entry, nil
+}
+
+func (a *authStore) revealRevision(id sessionID, handle, tag string, generation uint64) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()
@@ -28,6 +49,9 @@ func (a *authStore) revealRevision(id sessionID, handle, tag string) (string, er
 	entry, ok := s.handles[handle]
 	if !ok || entry.tag != tag || !now.Before(entry.expires) {
 		return "", errHandle
+	}
+	if generation == 0 || generation != entry.revealGeneration {
+		return "", errStaleRevision
 	}
 	revision, err := randomToken()
 	if err != nil {
@@ -160,7 +184,7 @@ func decodeResponse(body io.Reader) (responseInput, error) {
 	return input, nil
 }
 
-func mutationBody(w http.ResponseWriter, r *http.Request) bool {
+func boundedJSONBody(w http.ResponseWriter, r *http.Request) bool {
 	if !requireMethod(w, r, http.MethodPost) {
 		return false
 	}
@@ -181,7 +205,7 @@ func mutationBody(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func invalidMutation(w http.ResponseWriter, err error) {
+func invalidJSONBody(w http.ResponseWriter, err error) {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		webError(w, 413, "too_large", "Request too large")
@@ -195,12 +219,12 @@ func (h *Handler) pendingResponse(w http.ResponseWriter, r *http.Request, id ses
 		webError(w, 403, "read_only", "Console is read-only")
 		return
 	}
-	if !mutationBody(w, r) {
+	if !boundedJSONBody(w, r) {
 		return
 	}
 	input, err := decodeResponse(r.Body)
 	if err != nil {
-		invalidMutation(w, err)
+		invalidJSONBody(w, err)
 		return
 	}
 	receipt, err := h.auth.withResponseRevision(id, handle, input.revision, func(entry handleEntry) (approve.ResponseReceipt, error) {

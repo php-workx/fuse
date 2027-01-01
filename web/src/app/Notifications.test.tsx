@@ -36,3 +36,17 @@ it('rechecks browser permission changed outside the console when the drawer open
   expect(await screen.findByRole('button',{name:'Disable browser notifications'})).toBeVisible();
   expect(notification.requestPermission).toHaveBeenCalledOnce();
 });
+
+it('keeps in-console notices usable if browser notification support disappears',async()=>{
+  const notification={permission:'granted',requestPermission:vi.fn(async()=> 'granted')};
+  vi.stubGlobal('Notification',notification);
+  const markRead=vi.fn();
+  const view=(unread:number)=><MantineProvider env="test"><Notices connection="live" pendingCount={1} truncated={false} unread={unread} markRead={markRead}/></MantineProvider>;
+  const {rerender}=render(view(0));
+  fireEvent.click(screen.getByRole('button',{name:'Notifications, 0 new'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Enable browser notifications'}));
+  expect(await screen.findByRole('button',{name:'Disable browser notifications'})).toBeVisible();
+  vi.stubGlobal('Notification',undefined);
+  rerender(view(1));
+  expect(await screen.findByText('Browser notifications are unavailable. In-console notices remain active.')).toBeVisible();
+});

@@ -1,6 +1,6 @@
 import { Alert, Button, Checkbox, Group, Radio, Stack, Text } from '@mantine/core';
 import { useEffect, useRef, useState } from 'react';
-import { decodePendingReview, type PendingReviewData } from '../api/approvals';
+import { decodePendingReview, isReviewExpired, type PendingReviewData } from '../api/approvals';
 import type { PendingItem } from '../api/LiveProvider';
 import { MutationFailure, useSession, type ApprovalDecision, type ApprovalScope } from '../api/session';
 import { ReviewText } from './Activity';
@@ -24,10 +24,10 @@ export function PendingReview({item,onStart,onResult,busy}:Readonly<{item:Pendin
   const [loading,setLoading]=useState(false),[error,setError]=useState(false);
   const [scope,setScope]=useState<ApprovalScope>('once');
   const [confirmed,setConfirmed]=useState(false);
-  const isExpired=()=>!(session.serverNow()<Date.parse(item.expires_at));
+  const isExpired=()=>isReviewExpired(session.serverNow(),item.expires_at);
   const [expired,setExpired]=useState(isExpired);
   useEffect(()=>{
-    const tick=()=>setExpired(!(session.serverNow()<Date.parse(item.expires_at)));
+    const tick=()=>setExpired(isReviewExpired(session.serverNow(),item.expires_at));
     tick();const timer=window.setInterval(tick,250);
     return()=>{window.clearInterval(timer);controller.current?.abort();};
   },[item.expires_at,session.serverNow]);

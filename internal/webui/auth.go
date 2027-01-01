@@ -39,10 +39,11 @@ type session struct {
 }
 
 type handleEntry struct {
-	localID  string
-	tag      string
-	expires  time.Time
-	revision string
+	localID          string
+	tag              string
+	expires          time.Time
+	revision         string
+	revealGeneration uint64
 }
 
 type authStore struct {

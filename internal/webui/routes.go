@@ -2,10 +2,7 @@ package webui
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"io"
-	"mime"
 	"net/http"
 	"os"
 	"strconv"
@@ -91,33 +88,15 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) pairRoute(w http.ResponseWriter, r *http.Request) {
-	if !requireMethod(w, r, http.MethodPost) {
+	if !boundedJSONBody(w, r) {
 		return
 	}
-	if r.URL.RawQuery != "" {
-		invalidQuery(w)
-		return
-	}
-	if r.ContentLength > maxRequestBody {
-		webError(w, 413, "too_large", "Request too large")
-		return
-	}
-	media, params, err := mime.ParseMediaType(r.Header.Get(contentTypeHeader))
-	if err != nil || media != "application/json" || (len(params) > 0 && (len(params) != 1 || !strings.EqualFold(params["charset"], "utf-8"))) {
-		webError(w, 400, "invalid_body", "Expected JSON pairing request")
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
-	code, err := decodePairCode(r.Body)
+	fields, err := decodeStringFields(r.Body, "code")
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			webError(w, 413, "too_large", "Request too large")
-		} else {
-			webError(w, 400, "invalid_body", "Invalid pairing request")
-		}
+		invalidJSONBody(w, err)
 		return
 	}
+	code := fields["code"]
 	token, err := h.auth.pair(code)
 	if err != nil {
 		authError(w, err)
@@ -134,44 +113,6 @@ func (h *Handler) pairRoute(w http.ResponseWriter, r *http.Request) {
 		sessionView
 		Token string `json:"token"`
 	}{view, token})
-}
-
-// A streaming decoder enforces exactly one named string field, rejecting duplicate
-// keys and trailing JSON instead of permitting last-key-wins interpretation.
-func decodePairCode(body io.Reader) (string, error) {
-	d := json.NewDecoder(body)
-	first, err := d.Token()
-	if err != nil {
-		return "", err
-	}
-	if first != json.Delim('{') {
-		return "", db.ErrReadQuery
-	}
-	name, err := d.Token()
-	if err != nil {
-		return "", err
-	}
-	if name != "code" {
-		return "", db.ErrReadQuery
-	}
-	var code string
-	if decodeErr := d.Decode(&code); decodeErr != nil {
-		return "", decodeErr
-	}
-	end, err := d.Token()
-	if err != nil {
-		return "", err
-	}
-	if end != json.Delim('}') {
-		return "", db.ErrReadQuery
-	}
-	if _, err = d.Token(); !errors.Is(err, io.EOF) {
-		if err != nil {
-			return "", err
-		}
-		return "", db.ErrReadQuery
-	}
-	return code, nil
 }
 
 func (h *Handler) summaryRoute(w http.ResponseWriter, r *http.Request, export bool) {
@@ -259,6 +200,12 @@ func (h *Handler) dynamicRoute(w http.ResponseWriter, r *http.Request, id sessio
 		h.eventDetail(w, r, parts[1], reveal)
 	case "pending":
 		h.pendingDetail(w, r, id, parts[1], reveal)
+	case "grants":
+		if reveal {
+			h.grantReveal(w, r, id, parts[1])
+			return
+		}
+		webError(w, 404, "not_found", notFoundMessage)
 	default:
 		webError(w, 404, "not_found", notFoundMessage)
 	}
@@ -346,7 +293,13 @@ func (h *Handler) pendingRoute(w http.ResponseWriter, r *http.Request, id sessio
 }
 
 func (h *Handler) pendingDetail(w http.ResponseWriter, r *http.Request, id sessionID, handle string, reveal bool) {
-	entry, err := h.auth.resolveHandle(id, handle)
+	var entry handleEntry
+	var err error
+	if reveal && !h.readOnly {
+		entry, err = h.auth.beginReveal(id, handle)
+	} else {
+		entry, err = h.auth.resolveHandle(id, handle)
+	}
 	if err != nil {
 		readError(w, err)
 		return
@@ -375,7 +328,10 @@ func (h *Handler) pendingDetail(w http.ResponseWriter, r *http.Request, id sessi
 	}
 	var revision string
 	if !h.readOnly {
-		revision, err = h.auth.revealRevision(id, handle, entry.tag)
+		if r.Context().Err() != nil {
+			return
+		}
+		revision, err = h.auth.revealRevision(id, handle, entry.tag, entry.revealGeneration)
 		if err != nil {
 			readError(w, err)
 			return
@@ -391,6 +347,8 @@ func (h *Handler) pendingDetail(w http.ResponseWriter, r *http.Request, id sessi
 
 func readError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errStaleRevision), errors.Is(err, db.ErrGrantNotCurrent):
+		webError(w, 409, "stale", "Review changed; reveal the current request again")
 	case errors.Is(err, db.ErrReadQuery):
 		invalidQuery(w)
 	case errors.Is(err, sql.ErrNoRows) || errors.Is(err, os.ErrNotExist) || errors.Is(err, errHandle):

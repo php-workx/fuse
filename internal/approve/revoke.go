@@ -45,3 +45,9 @@ func VerifiedGrantStatus(secret []byte, a db.Approval, now time.Time) (string, e
 func (m *Manager) RevokeGrant(ctx context.Context, expected db.Approval) error {
 	return m.db.RevokeVerifiedGrant(ctx, expected, m.verifyApproval)
 }
+
+// RepairInvalidGrant is exposed only through explicitly confirmed local repair.
+// It never removes a valid envelope or creates a replacement authorization.
+func (m *Manager) RepairInvalidGrant(ctx context.Context, expected db.Approval) error {
+	return m.db.RepairInvalidGrant(ctx, expected, m.verifyApproval)
+}

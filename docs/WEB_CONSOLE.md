@@ -74,9 +74,14 @@ supported. Other devices (including a phone) cannot access this server directly.
   Incomplete or redacted displays cannot be approved; denial is always once.
   A response receipt means the signed response was recorded, not that the
   operation ran. Reconnect and refresh after an uncertain result; never retry
-  automatically. Grant history shows the latest 100 verified records. Revocation
-  requires confirmation and only removes a current unconsumed grant; it cannot
-  undo an operation already claimed or executed. The TUI remains available.
+  automatically. Grant history shows the latest 100 verified records, identified
+  by stable non-authorizing references. Explicitly reveal the separately signed
+  operation/context before confirming revocation. Older grants may have no
+  retained display; confirm their exact reference instead. Revocation removes
+  only a current unconsumed grant; it cannot undo an operation already claimed
+  or executed. For corrupted grants that fail verification, the local TUI
+  offers a separate confirmed `R` repair action, never exposed in the browser.
+  Repair refuses valid grants and does not issue replacements.
 - Integrations reads bounded static Claude Code and Codex configuration with
   the same validators used by doctor. It reports configured hook categories,
   native or fallback mode and MCP proxy count, not raw commands, paths, or
@@ -95,3 +100,14 @@ summary cache. The browser reconnects on interruption, marks stale readings
 unavailable and never renews session idle expiry from passive updates.
 The versioned API is documented in [web-api-v1.yaml](schemas/web-api-v1.yaml).
 Read-only mode rejects signed response/revocation requests at the server.
+
+
+## State upgrade and local retention
+
+Database schema v10 adds a separate local signed operation/context display for
+new pending-response grants. It is committed atomically with the grant and
+retained until that grant is removed. Existing v9 grant signatures remain valid;
+older history has no invented display. Browser-only startup does not migrate
+state. Run a normal Fuse runtime or CLI command that opens state with the new
+binary first. Older binaries reject the newer schema; back up local state before
+downgrading. Revealed text stays local and is excluded from list/export data.

@@ -188,16 +188,18 @@ jobs:
           check-latest: true
           cache: true
           cache-dependency-path: go.sum
-      - name: Run real local Chromium smoke and accessibility checks
+      - name: Run real local browser smoke and accessibility checks
         env:
           PYTHONUNBUFFERED: "1"
         run: |
           python3 -m venv "$RUNNER_TEMP/fuse-web-venv"
           "$RUNNER_TEMP/fuse-web-venv/bin/pip" install -r web/tests/requirements.txt
-          "$RUNNER_TEMP/fuse-web-venv/bin/python" -m playwright install --with-deps chromium
+          "$RUNNER_TEMP/fuse-web-venv/bin/python" -m playwright install --with-deps chromium firefox webkit
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/fuse-web-test" ./cmd/fuse
-          FUSE_WEB_BINARY="$RUNNER_TEMP/fuse-web-test" "$RUNNER_TEMP/fuse-web-venv/bin/python" web/tests/browser_smoke.py
-          FUSE_WEB_BINARY="$RUNNER_TEMP/fuse-web-test" "$RUNNER_TEMP/fuse-web-venv/bin/python" web/tests/approval_smoke.py
+          for engine in chromium firefox webkit; do
+            FUSE_WEB_BROWSER="$engine" FUSE_WEB_BINARY="$RUNNER_TEMP/fuse-web-test" "$RUNNER_TEMP/fuse-web-venv/bin/python" web/tests/browser_smoke.py
+            FUSE_WEB_BROWSER="$engine" FUSE_WEB_BINARY="$RUNNER_TEMP/fuse-web-test" "$RUNNER_TEMP/fuse-web-venv/bin/python" web/tests/approval_smoke.py
+          done
 
   build:
     name: Build

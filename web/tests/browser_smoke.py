@@ -10,15 +10,18 @@ import time
 import socket
 from urllib.parse import urlparse
 from pathlib import Path
-from playwright.sync_api import sync_playwright, expect
+from playwright.sync_api import sync_playwright, expect, Error as PlaywrightError
 
 # Linux PTY integration test. The requested executable is the real built
 # Fuse binary; all agent files and state below are synthetic and isolated.
 repo = Path(__file__).resolve().parents[2]
 binary = str(Path(os.environ["FUSE_WEB_BINARY"]).resolve())
 browser_path = os.environ.get("FUSE_CHROMIUM_PATH")
+engine = os.environ.get("FUSE_WEB_BROWSER","chromium")
+assert engine in ("chromium","firefox","webkit"), "Unsupported browser engine"
 browser_options = {"headless": True}
 if browser_path:
+    assert engine=="chromium", "FUSE_CHROMIUM_PATH only supports chromium"
     browser_options["executable_path"] = str(Path(browser_path).resolve())
 with tempfile.TemporaryDirectory(prefix='fuse-web-smoke-') as tmp:
     home = Path(tmp)/'home'; home.mkdir(mode=0o700)
@@ -47,7 +50,7 @@ with tempfile.TemporaryDirectory(prefix='fuse-web-smoke-') as tmp:
         url=u.group(1).decode(); code=c.group(1).decode()
         assert code not in url
         with sync_playwright() as pw:
-            browser=pw.chromium.launch(**browser_options)
+            browser=getattr(pw,engine).launch(**browser_options)
             context=browser.new_context()
             page=context.new_page(); requests=[]; errors=[]
             page.on('request',lambda r:requests.append(r.url))
@@ -116,17 +119,27 @@ with tempfile.TemporaryDirectory(prefix='fuse-web-smoke-') as tmp:
             page.get_by_text('Dark',exact=True).click()
             expect(page.locator('html')).to_have_attribute('data-mantine-color-scheme','dark')
             print('notification permission before:',page.evaluate("typeof Notification==='undefined'?'unsupported':Notification.permission"),flush=True)
-            context.grant_permissions(['notifications'],origin=url)
+            try:
+                context.grant_permissions(['notifications'],origin=url)
+            except PlaywrightError as error:
+                # Not every engine offers a native notification permission override.
+                print(f"{engine}: permission override unavailable: {error}",flush=True)
             print('notification permission after:',page.evaluate("typeof Notification==='undefined'?'unsupported':Notification.permission"),flush=True)
             page.get_by_role('button',name='Manage notifications').click()
             expect(page.get_by_role('dialog',name='Notifications')).to_be_visible()
-            if page.evaluate("typeof Notification!=='undefined'&&Notification.permission!=='denied'"):
+            actual_permission=page.evaluate("typeof Notification==='undefined'?'unsupported':Notification.permission")
+            if actual_permission=='granted':
                 page.get_by_role('button',name='Enable browser notifications').click(timeout=5000)
                 expect(page.get_by_role('button',name='Disable browser notifications')).to_be_visible()
                 page.get_by_role('button',name='Disable browser notifications').click()
-            else:
+            elif actual_permission=='denied':
                 expect(page.get_by_text('Browser notifications are blocked. In-console notices remain active.')).to_be_visible()
                 print('Native headless permission remained denied; verified in-console fallback, not granted OS delivery.',flush=True)
+            elif actual_permission=='unsupported':
+                expect(page.get_by_text('Browser notifications are unavailable. In-console notices remain active.')).to_be_visible()
+            else:
+                expect(page.get_by_role('button',name='Enable browser notifications')).to_be_visible()
+                print('Native headless permission remains undecided; explicit opt-in available, not verified OS delivery.',flush=True)
             page.keyboard.press('Escape')
             page.get_by_role('link',name='Overview',exact=True).click()
             expect(page.get_by_text('Current snapshot',exact=True)).to_be_visible(timeout=10000)
@@ -198,7 +211,7 @@ with tempfile.TemporaryDirectory(prefix='fuse-web-smoke-') as tmp:
             assert not page.evaluate('window.__violations'), 'CSP violations after reload: '+str(page.evaluate('window.__violations'))
             assert not errors,errors
             assert all(x.startswith(url+'/') for x in requests), 'nonlocal request observed'
-            print('Chromium actual compiled CLI: paired from synthetic TTY; real static host inventory, appearance and notification settings, WCAG axe, DB status, charts, activity and pending review with explicit inert reveal; live signed pending badge/drawer, no repeat notice on reload/reconnect, offline detection, logout cleared; no CSP violations or external requests.')
+            print(f'{engine} actual compiled CLI: paired from synthetic TTY; real static host inventory, appearance and notification settings, WCAG axe, DB status, charts, activity and pending review with explicit inert reveal; live signed pending badge/drawer, no repeat notice on reload/reconnect, offline detection, logout cleared; no CSP violations or external requests.')
             browser.close()
     finally:
         if server.poll() is None:

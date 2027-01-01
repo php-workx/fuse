@@ -142,7 +142,7 @@ func TestWebHTTPPairingStrictAndStatic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, body := range []string{`{"code":"` + code + `","code":"` + code + `"}`, `{"code":"` + code + `","extra":1}`, `{"code":123}`, `{"code":"` + code + `"} {}`} {
+	for _, body := range []string{`{"code":"` + code + `","code":"` + code + `"}`, `{"code":"` + code + `","extra":1}`, `{"code":123}`, `{"code":null}`, `{"code":"` + code + `"} {}`} {
 		if res := webRequest(h, "POST", "/api/v1/session/pair", "", body, nil); res.Code != 400 {
 			t.Fatalf("invalid JSON %d", res.Code)
 		}

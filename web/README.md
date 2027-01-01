@@ -32,7 +32,7 @@ and [implementation plan](../docs/superpowers/plans/2027-01-01-web-console-plan.
 
 ## Real browser smoke test (Linux)
 
-The CI web quality gate also runs a Chromium smoke against a compiled
+The CI web quality gate also runs Chromium, Firefox and WebKit smoke tests against a compiled
 Fuse binary, with isolated synthetic configuration/state, real terminal
 pairing, read-only reveal and exports, WCAG axe audits, authentication,
 live pending requests, disconnection/reconnection, and clean shutdown. A second
@@ -43,12 +43,12 @@ From the repository root, after building the committed frontend assets:
 ```sh
 python3 -m venv /tmp/fuse-web-test-venv
 /tmp/fuse-web-test-venv/bin/pip install -r web/tests/requirements.txt
-/tmp/fuse-web-test-venv/bin/python -m playwright install --with-deps chromium
+/tmp/fuse-web-test-venv/bin/python -m playwright install --with-deps chromium firefox webkit
 CGO_ENABLED=0 go build -o /tmp/fuse-web-test ./cmd/fuse
 FUSE_WEB_BINARY=/tmp/fuse-web-test /tmp/fuse-web-test-venv/bin/python web/tests/browser_smoke.py
 FUSE_WEB_BINARY=/tmp/fuse-web-test /tmp/fuse-web-test-venv/bin/python web/tests/approval_smoke.py
 ```
 
-Set `FUSE_CHROMIUM_PATH` only when testing an already-installed compatible
+Set `FUSE_WEB_BROWSER` to `chromium` (default), `firefox`, or `webkit`. Set `FUSE_CHROMIUM_PATH` only when testing an already-installed compatible
 browser. Native OS notifications may remain denied in headless browsers;
 the smoke verifies the actual in-console fallback in that case.

@@ -56,10 +56,30 @@ func TestWebGrantHistoryAndConfirmedRevoke(t *testing.T) {
 	h.readOnly = false
 	item := list(token)
 	foreign := list(other)
-	if item.Handle == "" || item.Revision == "" || item.Handle == foreign.Handle || item.Revision == foreign.Revision {
-		t.Fatalf("invalid handle %+v", item)
+	if item.Handle == "" || item.Revision != "" || item.Handle == foreign.Handle || item.Reference == "" || item.Reference != foreign.Reference {
+		t.Fatalf("invalid history handle %+v", item)
 	}
-	path := "/api/v1/grants/" + item.Handle + "/revoke"
+	grantPath := "/api/v1/grants/" + item.Handle
+	unrevealed, err := randomToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := webRequest(h, "POST", grantPath+"/revoke", token, `{"revision":"`+unrevealed+`","confirm":"revoke"}`, nil); res.Code != 409 {
+		t.Fatalf("unrevealed grant %d", res.Code)
+	}
+	if res := webRequest(h, "POST", grantPath+"/reveal", other, "", nil); res.Code != 404 {
+		t.Fatalf("foreign grant reveal %d", res.Code)
+	}
+	res := webRequest(h, "POST", grantPath+"/reveal", token, "", nil)
+	var detail struct {
+		Summary   grantItem `json:"summary"`
+		Available bool      `json:"available"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &detail); err != nil || res.Code != 200 || detail.Available || detail.Summary.Revision == "" || detail.Summary.Reference != item.Reference {
+		t.Fatalf("legacy detail %d %v %s", res.Code, err, res.Body.String())
+	}
+	item.Revision = detail.Summary.Revision
+	path := grantPath + "/revoke"
 	body := `{"revision":"` + item.Revision + `","confirm":"revoke"}`
 	if res := webRequest(h, "POST", path, other, body, nil); res.Code != 404 {
 		t.Fatalf("foreign handle %d", res.Code)

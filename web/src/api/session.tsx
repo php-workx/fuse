@@ -19,7 +19,7 @@ export class MutationFailure extends Error {
 type ConsoleSession = SessionState & {
   serverNow: () => number;
   respond: (handle:string, revision:string, decision:ApprovalDecision, scope:ApprovalScope, signal:AbortSignal) => Promise<ResponseReceipt>;
-  revoke: (handle:string, revision:string, signal:AbortSignal) => Promise<void>; detail: (kind: 'events' | 'pending', id: number | string, reveal: boolean, signal: AbortSignal) => Promise<unknown>; read: (path: ReadPath, params: URLSearchParams, signal: AbortSignal) => Promise<unknown>; openStream: (signal: AbortSignal) => Promise<Response>; pair: (code: string) => Promise<void>; refresh: () => Promise<void>; logout: () => Promise<void> };
+  revoke: (handle:string, revision:string, signal:AbortSignal) => Promise<void>; detail: (kind: 'events' | 'pending' | 'grants', id: number | string, reveal: boolean, signal: AbortSignal) => Promise<unknown>; read: (path: ReadPath, params: URLSearchParams, signal: AbortSignal) => Promise<unknown>; openStream: (signal: AbortSignal) => Promise<Response>; pair: (code: string) => Promise<void>; refresh: () => Promise<void>; logout: () => Promise<void> };
 const SessionContext = createContext<ConsoleSession | null>(null);
 
 class RequestFailure extends Error {
@@ -187,7 +187,7 @@ export function SessionProvider({ children, onClear }: Readonly<{ children: Reac
     const response = await authorizedRead(query ? `${path}?${query}` : path, signal, false);
     return response.json() as Promise<unknown>;
   }, [authorizedRead]);
-  const detail = useCallback(async (kind: 'events' | 'pending', id: number | string, reveal: boolean, signal: AbortSignal) => {
+  const detail = useCallback(async (kind: 'events' | 'pending' | 'grants', id: number | string, reveal: boolean, signal: AbortSignal) => {
     if (kind === 'events' ? typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 :
         typeof id !== 'string' || !tokenFormat.test(id)) throw new RequestFailure('unavailable');
     const response = await authorizedRead(`/${kind}/${id}${reveal ? '/reveal' : ''}`, signal, false, reveal);

@@ -36,6 +36,19 @@ func (d *DB) CreateApprovalRecord(a Approval, pending *PendingRequest, verifiers
 }
 
 func (d *DB) CreateApprovalRecordContext(ctx context.Context, a Approval, pending *PendingRequest, verifiers ...func(Approval) error) error {
+	return d.CreateApprovalRecordWithDisplay(ctx, a, pending, nil, verifiers...)
+}
+
+// CreateApprovalRecordWithDisplay commits a signed display alongside its exact
+// verified grant. Direct grant creation and legacy callers retain no display.
+func (d *DB) CreateApprovalRecordWithDisplay(
+	ctx context.Context, a Approval, pending *PendingRequest, display *GrantDisplay, verifiers ...func(Approval) error,
+) error {
+	if display != nil && (pending == nil || display.GrantID != a.ID || display.Command != pending.Command ||
+		display.Reason != pending.Reason || display.Cwd != pending.Cwd ||
+		display.WorkspaceRoot != pending.WorkspaceRoot || display.ActionKind != pending.ActionKind) {
+		return ErrPendingNotCurrent
+	}
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin approval: %w", err)
@@ -73,6 +86,13 @@ func (d *DB) CreateApprovalRecordContext(ctx context.Context, a Approval, pendin
 	`, a.ID, a.DecisionKey, a.Decision, a.Scope, a.SessionID, a.HMAC, a.CreatedAt, a.ExpiresAt, a.SignatureVersion, a.PendingID)
 	if err != nil {
 		return fmt.Errorf("create approval: %w", err)
+	}
+	if display != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO approval_display (grant_id,command,reason,cwd,workspace_root,action_kind,hmac)
+      VALUES (?,?,?,?,?,?,?)`, display.GrantID, display.Command, display.Reason,
+			display.Cwd, display.WorkspaceRoot, display.ActionKind, display.HMAC); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

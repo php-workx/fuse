@@ -426,8 +426,8 @@ func TestApprovalsFilterInfo_FocusHistory(t *testing.T) {
 	m := NewApprovalsModel(nil, nil)
 	m.focus = focusHistory
 	got := m.FilterInfo()
-	if got != " [history]" {
-		t.Errorf("FilterInfo history: got %q, want %q", got, " [history]")
+	if got != " [history] x revoke · R repair invalid · X purge" {
+		t.Errorf("FilterInfo history: got %q", got)
 	}
 }
 
@@ -767,5 +767,44 @@ func TestApprovalsView_OnlyVerifiedShellRequestsBecomeRecommendations(t *testing
 		if event.Metadata != expected[event.Command] || event.UserResponse != "approved_via_tui (scope: once)" || event.Source != "tui" {
 			t.Fatalf("unexpected approval observation: %+v", event)
 		}
+	}
+}
+
+func TestApprovalsViewRejectsRevokeOnHistoricalGrants(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, grant := range []db.Approval{
+		{ID: "consumed", ConsumedAt: ptr("2027-01-01T11:00:00Z")},
+		{ID: "expired", ExpiresAt: ptr("2027-01-01T11:00:00Z")},
+		{ID: "legacy", SignatureVersion: 1},
+	} {
+		t.Run(grant.ID, func(t *testing.T) {
+			m := NewApprovalsModel(nil, nil)
+			m.clock = func() time.Time { return now }
+			m.focus = focusHistory
+			m.SetData([]db.Approval{grant})
+			m, cmd := m.Update(makeKeyMsg('x'))
+			if cmd != nil || m.confirming != "" || !strings.Contains(m.statusMsg, "current unconsumed") {
+				t.Fatalf("historical revoke offered: confirmation=%q status=%q", m.confirming, m.statusMsg)
+			}
+		})
+	}
+}
+
+func TestApprovalsViewRepairRequiresSeparateConfirmation(t *testing.T) {
+	m := NewApprovalsModel(nil, nil)
+	m.focus = focusHistory
+	m.SetData([]db.Approval{{ID: "invalid", SignatureVersion: 1}})
+	m, cmd := m.Update(makeKeyMsg('R'))
+	if cmd != nil || m.confirming != "repair" || !strings.Contains(m.renderConfirmation(), "Valid grants are refused") {
+		t.Fatalf("repair confirmation %+v %v", m.confirming, cmd != nil)
+	}
+	m, cmd = m.Update(makeKeyMsg('n'))
+	if cmd != nil || m.confirming != "" {
+		t.Fatal("repair cancel did not clear")
+	}
+	m, _ = m.Update(makeKeyMsg('R'))
+	m, cmd = m.Update(makeKeyMsg('y'))
+	if cmd == nil || m.confirming != "" {
+		t.Fatal("explicit confirmation did not produce local repair command")
 	}
 }

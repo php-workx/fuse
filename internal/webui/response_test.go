@@ -3,9 +3,12 @@ package webui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/php-workx/fuse/internal/approve"
 	"github.com/php-workx/fuse/internal/config"
@@ -131,5 +134,112 @@ func TestWebSignedResponseRequiresExplicitCurrentReveal(t *testing.T) {
 	grants, err := database.ListApprovals(10)
 	if err != nil || len(grants) != 1 || grants[0].Scope != "once" {
 		t.Fatalf("grant list %+v %v", grants, err)
+	}
+}
+
+func TestWebPendingRevisionExpiryAndLogoutFailClosed(t *testing.T) {
+	h := testWebHandler(t)
+	var wall atomic.Int64
+	wall.Store(time.Now().UnixNano())
+	h.auth.mu.Lock()
+	h.auth.now = func() time.Time { return time.Unix(0, wall.Load()) }
+	h.auth.mu.Unlock()
+	writer, err := db.OpenDB(config.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	key, err := db.EnsureSecret(config.SecretPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := approve.NewManager(writer, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := manager.QueueApprovalRequest(context.Background(), approve.ApprovalRequest{DecisionKey: core.AuthorizationKeyV2(key, true, "fixture"), Command: "echo harmless", Source: "hook", ActionKind: "shell"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := pairWeb(t, h)
+	h.readOnly = false
+	page := webRequest(h, "GET", "/api/v1/pending", token, "", nil)
+	var queue pendingPage
+	if err := json.Unmarshal(page.Body.Bytes(), &queue); err != nil || len(queue.Items) != 1 {
+		t.Fatalf("queue %d %v", page.Code, err)
+	}
+	path := "/api/v1/pending/" + queue.Items[0].Handle
+	reveal := webRequest(h, "POST", path+"/reveal", token, "", nil)
+	var detail struct {
+		Revision string `json:"revision"`
+	}
+	if err := json.Unmarshal(reveal.Body.Bytes(), &detail); err != nil || detail.Revision == "" {
+		t.Fatalf("reveal %d %v", reveal.Code, err)
+	}
+	expiration, err := time.Parse(db.TimestampMillisFormat, pending.ExpiresAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wall.Store(expiration.UnixNano())
+	body := `{"revision":"` + detail.Revision + `","decision":"approve","scope":"once"}`
+	if res := webRequest(h, "POST", path+"/response", token, body, nil); res.Code != 410 {
+		t.Fatalf("expired response %d", res.Code)
+	}
+	if res := webRequest(h, "POST", "/api/v1/session/logout", token, "", nil); res.Code != 200 {
+		t.Fatalf("logout %d", res.Code)
+	}
+	if res := webRequest(h, "POST", path+"/response", token, body, nil); res.Code != 401 {
+		t.Fatalf("revoked session %d", res.Code)
+	}
+	if rows, err := writer.ListApprovals(10); err != nil || len(rows) != 0 {
+		t.Fatalf("expired request wrote grant %+v %v", rows, err)
+	}
+}
+
+func TestWebLateRevealCannotReplaceNewerDisplayRevision(t *testing.T) {
+	h := testWebHandler(t)
+	database, err := db.OpenDB(config.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	key, err := db.EnsureSecret(config.SecretPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := approve.NewManager(database, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.QueueApprovalRequest(context.Background(), approve.ApprovalRequest{DecisionKey: core.AuthorizationKeyV2(key, true, "fixture"), Command: "echo harmless", Source: "hook", ActionKind: "shell"}); err != nil {
+		t.Fatal(err)
+	}
+	token := pairWeb(t, h)
+	h.readOnly = false
+	res := webRequest(h, "GET", "/api/v1/pending", token, "", nil)
+	var queue pendingPage
+	if err := json.Unmarshal(res.Body.Bytes(), &queue); err != nil || len(queue.Items) != 1 {
+		t.Fatalf("queue %d %v", res.Code, err)
+	}
+	id, _ := tokenID(token)
+	handle := queue.Items[0].Handle
+	older, err := h.auth.beginReveal(id, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer, err := h.auth.beginReveal(id, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision, err := h.auth.revealRevision(id, handle, newer.tag, newer.revealGeneration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.auth.revealRevision(id, handle, older.tag, older.revealGeneration); !errors.Is(err, errStaleRevision) {
+		t.Fatalf("older reveal accepted: %v", err)
+	}
+	res = webRequest(h, "POST", "/api/v1/pending/"+handle+"/response", token, `{"revision":"`+revision+`","decision":"approve","scope":"once"}`, nil)
+	if res.Code != 200 {
+		t.Fatalf("newer reveal lost %d %s", res.Code, res.Body.String())
 	}
 }

@@ -319,3 +319,42 @@ func TestMonitorRevealEventPreservesEmbeddedNUL(t *testing.T) {
 		t.Fatalf("incomplete or silently shortened projection: %+v %v", detail, err)
 	}
 }
+
+func TestMonitorStatusReflectsExistingModeAndSecretWithoutWriting(t *testing.T) {
+	t.Setenv("FUSE_HOME", t.TempDir())
+	ctx := context.Background()
+	path, secretPath := config.DBPath(), config.SecretPath()
+	writer, err := db.OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	reader := NewReader(path, secretPath)
+	if status := reader.Status(ctx); status.Database != "ready" || status.Secret != "unavailable" || status.Mode != "disabled" {
+		t.Fatalf("no key %+v", status)
+	}
+	if _, err := db.EnsureSecret(secretPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config.DryRunMarkerPath(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status := reader.Status(ctx); status.Secret != "available" || status.Mode != "dry_run" {
+		t.Fatalf("dry run %+v", status)
+	}
+	if err := os.WriteFile(config.EnabledMarkerPath(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status := reader.Status(ctx); status.Mode != "enabled" {
+		t.Fatalf("enabled %+v", status)
+	}
+	if err := os.Remove(config.EnabledMarkerPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(config.EnabledMarkerPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if status := reader.Status(ctx); status.Mode != "invalid" {
+		t.Fatalf("invalid mode %+v", status)
+	}
+}
