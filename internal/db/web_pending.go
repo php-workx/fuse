@@ -36,13 +36,21 @@ const readPendingSQL = `WITH selected(position) AS (
  FROM pending_requests WHERE rowid IN (SELECT position FROM selected) ORDER BY rowid`
 
 func (d *ReadDB) PendingRows(ctx context.Context, after int64, limit int) (ReadPendingPage, error) {
+	return pendingRows(ctx, d.db, after, limit)
+}
+
+type pendingQueryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func pendingRows(ctx context.Context, queryer pendingQueryer, after int64, limit int) (ReadPendingPage, error) {
 	if after < 0 || limit < 0 || limit > 100 {
 		return ReadPendingPage{}, ErrReadQuery
 	}
 	if limit == 0 {
 		limit = 50
 	}
-	rows, err := d.db.QueryContext(ctx, readPendingSQL, "", "", "", after, limit+1)
+	rows, err := queryer.QueryContext(ctx, readPendingSQL, "", "", "", after, limit+1)
 	if err != nil {
 		return ReadPendingPage{}, err
 	}

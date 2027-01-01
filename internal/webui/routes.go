@@ -63,9 +63,14 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.auth.revoke(id)
+		if h.auth.activeCount() == 0 {
+			h.feed.summary.reset()
+		}
 		writeJSON(w, 200, struct {
 			LoggedOut bool `json:"logged_out"`
 		}{true})
+	case "stream":
+		h.streamRoute(w, r, id)
 	case "status":
 		if !requireMethod(w, r, http.MethodGet) || !noParameters(w, r) {
 			return
@@ -186,7 +191,7 @@ func (h *Handler) summaryRoute(w http.ResponseWriter, r *http.Request, export bo
 		}{2, summary})
 		return
 	}
-	summary, err := h.reader.Summary(r.Context(), window)
+	summary, err := h.feed.summary.get(r.Context(), window, !r.URL.Query().Has("from"))
 	if err != nil {
 		readError(w, err)
 		return

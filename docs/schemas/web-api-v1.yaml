@@ -4,8 +4,7 @@ info:
   version: 1.0.0-draft
   description: >-
     Read-only development contract for the authenticated loopback console.
-    Pairing and bounded read routes are implemented; live streams and signed
-    approval mutation endpoints are subsequent implementation gates.
+    Pairing, bounded read routes and the authenticated invalidation stream are implemented; signed approval mutation endpoints are subsequent implementation gates.
 servers:
   - url: /
 security:
@@ -57,6 +56,15 @@ paths:
                 required: [logged_out]
                 properties:
                   logged_out: {type: boolean, const: true}
+  /api/v1/stream:
+    get:
+      description: Authenticated invalidation stream; fetch with bearer, never query-string tokens. Reconnect starts a full refresh.
+      responses:
+        '200':
+          description: Event-stream data frames contain only epoch, sequence, changed categories and server time.
+          content:
+            text/event-stream:
+              schema: {type: string}
   /api/v1/status:
     get:
       responses:
@@ -246,8 +254,12 @@ components:
         policy: {$ref: '#/components/schemas/Policy'}
     Summary:
       type: object
-      required: [total, approval_required, observed_approvals, observed_denials, dry_run, by_decision, by_effective_decision, by_source, by_agent, by_analysis_status, by_policy_state, judge, buckets, unknown_bucket, by_source_agent, approval_by_source_agent, analysis_by_source_agent]
+      required: [total, approval_required, observed_approvals, observed_denials, dry_run, by_decision, by_effective_decision, by_source, by_agent, by_analysis_status, by_policy_state, judge, buckets, unknown_bucket, by_source_agent, approval_by_source_agent, analysis_by_source_agent, from, until, as_of, stale]
       properties:
+        from: {type: string, format: date-time}
+        until: {type: string, format: date-time}
+        as_of: {type: string, format: date-time}
+        stale: {type: boolean, description: Cached snapshot is aged or an update failed}
         total: {type: integer, minimum: 0}
         approval_required: {type: integer, minimum: 0, description: Effective APPROVAL observations, excluding TUI response records; includes dry-run observations if recorded}
         observed_approvals: {type: integer, minimum: 0, description: Explicit recorded TUI approval responses, not execution evidence}

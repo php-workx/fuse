@@ -26,7 +26,7 @@ func testWebHandler(t *testing.T) *Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(h.auth.close)
+	t.Cleanup(h.Close)
 	return h
 }
 

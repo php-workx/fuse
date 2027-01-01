@@ -53,7 +53,8 @@ function canonicalBearer(value: unknown): string | null {
   try {
     const bytes = atob(value.replaceAll('-', '+').replaceAll('_', '/') + '=');
     if (bytes.length !== 32) return null;
-    const canonical = btoa(bytes).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+    // Exactly 32 bytes always produce one trailing padding character.
+    const canonical = btoa(bytes).slice(0, -1).replaceAll('+', '-').replaceAll('/', '_');
     return canonical === value ? canonical : null;
   } catch { return null; }
 }

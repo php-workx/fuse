@@ -27,6 +27,7 @@ var (
 type sessionID [sha256.Size]byte
 
 type session struct {
+	done                  chan struct{}
 	created, lastActivity time.Time
 	rateWindow            time.Time
 	requests              int
@@ -119,14 +120,17 @@ func (a *authStore) pair(code string) (string, error) {
 	key, _ := tokenID(token)
 	a.pairing = sessionID{}
 	a.pairingExpires = time.Time{}
-	a.sessions[key] = &session{created: now, lastActivity: now, handles: map[string]handleEntry{}, byLocalID: map[string]string{}, cursors: map[string]int64{}}
+	a.sessions[key] = &session{
+		done: make(chan struct{}), created: now, lastActivity: now,
+		handles: map[string]handleEntry{}, byLocalID: map[string]string{}, cursors: map[string]int64{},
+	}
 	return token, nil
 }
 
 func (a *authStore) prune(now time.Time) {
 	for id, s := range a.sessions {
 		if expired(s, now) {
-			delete(a.sessions, id)
+			a.removeLocked(id)
 		}
 	}
 }
@@ -162,13 +166,40 @@ func (a *authStore) authenticate(token string, active bool) (sessionID, error) {
 	return key, nil
 }
 
-func (a *authStore) revoke(id sessionID) { a.mu.Lock(); defer a.mu.Unlock(); delete(a.sessions, id) }
+func (a *authStore) removeLocked(id sessionID) {
+	if s := a.sessions[id]; s != nil {
+		close(s.done)
+		delete(a.sessions, id)
+	}
+}
+
+func (a *authStore) revoke(id sessionID) { a.mu.Lock(); defer a.mu.Unlock(); a.removeLocked(id) }
+
+func (a *authStore) sessionDone(id sessionID) (<-chan struct{}, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.prune(a.now())
+	s := a.sessions[id]
+	if s == nil {
+		return nil, errUnauthorized
+	}
+	return s.done, nil
+}
+
+func (a *authStore) activeCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.prune(a.now())
+	return len(a.sessions)
+}
 
 func (a *authStore) close() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.closed = true
-	clear(a.sessions)
+	for id := range a.sessions {
+		a.removeLocked(id)
+	}
 	a.pairing = sessionID{}
 	a.pairingExpires = time.Time{}
 }

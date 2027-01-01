@@ -57,8 +57,7 @@ supported. Other devices (including a phone) cannot access this server directly.
   dry-run markers. Judge agreement is not an accuracy metric.
 
 The current front end supports interactive pairing, reload, logout, and actual
-configured local status. The remaining detailed dashboard, live stream, native
-notification, and signed web response views are still being developed. The
+configured local status. The server now has an authenticated invalidation stream and coalesced summary cache. Client-side live updates, the detailed dashboard, native notifications, and signed web response views are still being developed. The
 read-only API draft is in [web-api-v1.yaml](schemas/web-api-v1.yaml); mutation
 routes are not part of this checkpoint. The full web release will include both
 stages only after the release gates pass.

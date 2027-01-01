@@ -159,3 +159,33 @@ func TestPairingSlidingWindowAndClosedStore(t *testing.T) {
 		t.Fatalf("closed store issued code: %v", err)
 	}
 }
+
+func TestExpiredIdleSessionClosesStreams(t *testing.T) {
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	auth := newAuth(func() time.Time { return now })
+	code, err := auth.issuePairing()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := auth.pair(code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := auth.authenticate(token, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := auth.sessionDone(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(15 * time.Minute)
+	if auth.activeCount() != 0 {
+		t.Fatal("idle session not retired")
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("idle session signal not closed")
+	}
+}

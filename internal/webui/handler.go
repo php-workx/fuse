@@ -29,6 +29,7 @@ const (
 type Handler struct {
 	host, origin string
 	auth         *authStore
+	feed         *changeFeed
 	reader       *monitor.Reader
 	index        []byte
 	files        map[string]staticAsset
@@ -78,6 +79,11 @@ func NewHandler(host string, reader *monitor.Reader) (*Handler, error) {
 	if err != nil || len(h.index) == 0 || !bytes.Contains(h.index, []byte("</head>")) {
 		return nil, errors.New("embedded console unavailable")
 	}
+	feed, err := newChangeFeed(h.reader, h.auth)
+	if err != nil {
+		return nil, err
+	}
+	h.feed = feed
 	return h, nil
 }
 
@@ -85,6 +91,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	securityHeaders(w.Header(), "")
 	if !h.allowedRequest(r) {
 		webError(w, 403, "forbidden", "Local console request refused")
+		return
+	}
+	// Long-lived authenticated streams have their own bounded subscriber pool.
+	if r.URL.Path == apiPrefix+"stream" {
+		h.serveAPI(w, r)
 		return
 	}
 	select {
@@ -287,6 +298,11 @@ func noBody(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func (h *Handler) Close() { h.auth.close() }
+func (h *Handler) Close() {
+	h.auth.close()
+	if h.feed != nil {
+		h.feed.close()
+	}
+}
 
 func hostForPort(port int) string { return fmt.Sprintf("127.0.0.1:%d", port) }
