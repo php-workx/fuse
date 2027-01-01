@@ -83,7 +83,8 @@ fuse disable
 
 ### Classification Limits
 
-- Classification is heuristic and regex-based. It is a guardrail, not a guarantee.
+- Classification combines heuristic rules (including regex matching) with bounded
+  structural shell analysis. It is a guardrail, not a guarantee.
 - Built-in rules cover common patterns (git, AWS, GCP, Kubernetes, security tools).
   Novel or obscure commands may not match any rule.
 - The LLM judge (optional) adds semantic understanding but is also fallible.

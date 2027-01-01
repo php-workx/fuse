@@ -21,7 +21,7 @@ func proveInertOutput(raw string) (inertOutput, bool) {
 	if !strings.ContainsAny(raw, "'\"<>") || DetectShellType(raw) != ShellBash {
 		return inertOutput{}, false
 	}
-	prog, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(raw), "")
+	prog, err := parseCompleteBash(raw)
 	if err != nil || len(prog.Stmts) != 1 {
 		return inertOutput{}, false
 	}
@@ -353,7 +353,7 @@ func sensitiveOutputPath(path string) bool {
 // staticHeredocReceiver proves the actual stdin interpreter, rather than a
 // textual occurrence of a language name in a wrapper or the heredoc body.
 func staticHeredocReceiver(cmd string) string {
-	prog, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
+	prog, err := parseCompleteBash(cmd)
 	if err != nil || len(prog.Stmts) != 1 {
 		return ""
 	}

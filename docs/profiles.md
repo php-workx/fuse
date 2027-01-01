@@ -30,6 +30,22 @@ caution fallback behavior and handling of unmatched literal commands.
   successful active judge review (judge off, shadow-only, unavailable, skipped,
   timed out, or failed). A successful active review retains the reviewed decision.
 
+### MCP tool calls
+
+Destructive tool-name prefixes (such as `delete_` and `destroy_`) classify
+as APPROVAL rather than CAUTION. The earlier CAUTION default assumed a
+contextual judge review, which is not available in the MCP proxy. This is a
+structural classification, not a mandatory floor: explicit user rules and
+the optional hook judge retain their existing non-mandatory decision behavior,
+and neither can lower mandatory analysis floors. A name-based SAFE
+classification is not proof of read-only behavior.
+
+The MCP proxy applies the configured CAUTION fallback to the structural
+decision without invoking an LLM judge; `caution_fallback: approve` therefore
+holds CAUTION calls for approval even when the profile's judge is active.
+It revalidates the effective decision and bound policy/operation context
+before forwarding an allowed or approved request. Dry-run still only observes.
+
 ## Unknown commands and incomplete analysis
 
 - `unknown_command_policy: allow` (relaxed, balanced and custom defaults) retains

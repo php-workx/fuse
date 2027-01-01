@@ -562,13 +562,17 @@ func interceptToolCall(ctx context.Context, msg jsonRPCMessage, dryRun bool, ide
 		return false, jsonRPCErrorResponse(msg["id"], -32000, err.Error()), nil
 	}
 	result := classifyMCPToolCall(name, arguments, snapshot.Evaluator, snapshot.URLs)
+	// The proxy does not invoke an LLM judge; CAUTION therefore follows
+	// the configured fallback when there is no active review.
+	decision := EffectiveDecision(result, nil, snapshot.Config)
+	recordProxyClassification(snapshot, result, decision, dryRun)
 	if dryRun {
 		return true, nil, nil
 	}
 
 	authorization := mcpAuthorization(snapshot, identity.key(), name, params, result, "")
 	authorization.cwd = identity.name
-	switch result.Decision {
+	switch decision {
 	case core.DecisionSafe, core.DecisionCaution:
 	case core.DecisionBlocked:
 		return false, jsonRPCErrorResponse(msg["id"], -32000, fmt.Sprintf("fuse blocked MCP tool %s: %s", boundForAgent(name), boundForAgent(result.Reason))), nil
@@ -596,7 +600,11 @@ func interceptToolCall(ctx context.Context, msg jsonRPCMessage, dryRun bool, ide
 	}
 	if err == nil {
 		r := classifyMCPToolCall(name, arguments, fresh.Evaluator, fresh.URLs)
-		err = verifyAuthorization(authorization, mcpAuthorization(fresh, identity.key(), name, params, r, ""), r)
+		if EffectiveDecision(r, nil, fresh.Config) != decision {
+			err = fmt.Errorf("MCP effective decision changed; fresh approval required")
+		} else {
+			err = verifyAuthorization(authorization, mcpAuthorization(fresh, identity.key(), name, params, r, ""), r)
+		}
 	}
 	if err != nil {
 		return false, jsonRPCErrorResponse(msg["id"], -32000, err.Error()), nil

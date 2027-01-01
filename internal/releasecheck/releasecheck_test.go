@@ -3,6 +3,7 @@ package releasecheck
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,8 +19,10 @@ import (
 	"time"
 
 	"github.com/php-workx/fuse/internal/adapters"
+	"github.com/php-workx/fuse/internal/approve"
 	"github.com/php-workx/fuse/internal/config"
 	"github.com/php-workx/fuse/internal/core"
+	"github.com/php-workx/fuse/internal/db"
 	"github.com/php-workx/fuse/internal/policy"
 )
 
@@ -360,61 +363,152 @@ func TestReleaseCheckShellColdPathPerf(t *testing.T) {
 	requireReleaseCheck(t)
 	binaryPath := buildFuseBinary(t)
 	enableIsolatedFuseHome(t)
+	cwd := t.TempDir()
 
+	// PERF-002 measures classification only, excluding human approval time.
+	// Use the actual cold CLI entry point and validate both decision tiers.
 	cases := []struct {
-		id         string
-		command    string
-		wantCode   int
-		wantStderr string
+		name     string
+		command  string
+		decision core.Decision
 	}{
-		{
-			id:       "PERF-002 safe",
-			command:  "git status",
-			wantCode: 0,
-		},
-		{
-			id:         "PERF-002 approval",
-			command:    "python nonexistent_script.py",
-			wantCode:   2,
-			wantStderr: "NON_INTERACTIVE_MODE",
-		},
+		{"safe", "git status", core.DecisionSafe},
+		{"approval", "python nonexistent_script.py", core.DecisionApproval},
 	}
-
 	for _, tc := range cases {
-		tc := tc
-		t.Run(tc.id, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			stats := measureDurations(t, 25, func() {
-				payload := fmt.Sprintf(`{"tool_name":"Bash","tool_input":{"command":%q},"session_id":"perf","cwd":"/tmp"}`, tc.command)
-				cmd := exec.Command(binaryPath, "hook", "evaluate")
-				cmd.Env = append(os.Environ(),
-					"HOME="+filepath.Dir(config.BaseDir()),
-					"FUSE_HOME="+config.BaseDir(),
-				)
-				cmd.Stdin = strings.NewReader(payload)
-				var stderr bytes.Buffer
-				cmd.Stdout = &bytes.Buffer{}
-				cmd.Stderr = &stderr
-				err := cmd.Run()
-				exitCode := 0
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, binaryPath, "test", "classify", "--json", "--profile", "relaxed", "--", tc.command)
+				cmd.Dir = cwd
+				output, err := cmd.Output()
 				if err != nil {
-					var exitErr *exec.ExitError
-					if !errors.As(err, &exitErr) {
-						t.Fatalf("run hook subprocess: %v", err)
-					}
-					exitCode = exitErr.ExitCode()
+					t.Fatalf("classify subprocess: %v", err)
 				}
-				if exitCode != tc.wantCode {
-					t.Fatalf("exit code = %d, want %d, stderr = %q", exitCode, tc.wantCode, stderr.String())
+				var result struct {
+					Structural core.Decision `json:"structural_decision"`
+					Effective  core.Decision `json:"effective_decision"`
 				}
-				if tc.wantStderr != "" && !strings.Contains(stderr.String(), tc.wantStderr) {
-					t.Fatalf("stderr = %q, want substring %q", stderr.String(), tc.wantStderr)
+				if err := json.Unmarshal(output, &result); err != nil {
+					t.Fatalf("decode classifier result: %v", err)
+				}
+				if result.Structural != tc.decision || result.Effective != tc.decision {
+					t.Fatalf("decisions = %s/%s, want both %s", result.Structural, result.Effective, tc.decision)
 				}
 			})
-			logLatencyStats(t, tc.id, stats)
+			logLatencyStats(t, "PERF-002 classify "+tc.name, stats)
 			if stats.P95 >= 150*time.Millisecond {
-				t.Fatalf("%s p95 = %s, want < 150ms", tc.id, stats.P95)
+				t.Fatalf("PERF-002 p95 = %s, want < 150ms", stats.P95)
 			}
 		})
+	}
+
+	// Preserve the original cold hook overhead check, including lazy DB open.
+	t.Run("safe_hook", func(t *testing.T) {
+		stats := measureDurations(t, 25, func() {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, binaryPath, "hook", "evaluate")
+			cmd.Stdin = strings.NewReader(fmt.Sprintf(`{"tool_name":"Bash","tool_input":{"command":"git status"},"session_id":"perf","cwd":%q}`, cwd))
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("cold safe hook: %v, output = %q", err, output)
+			}
+		})
+		logLatencyStats(t, "PERF-002 safe hook", stats)
+		if stats.P95 >= 150*time.Millisecond {
+			t.Fatalf("PERF-002 safe hook p95 = %s, want < 150ms", stats.P95)
+		}
+	})
+}
+
+func TestReleaseCheckColdHookPendingTimeout(t *testing.T) {
+	requireReleaseCheck(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("monitor approval is not available on Windows")
+	}
+	binaryPath := buildFuseBinary(t)
+	enableIsolatedFuseHome(t)
+	cwd := t.TempDir()
+	t.Setenv("FUSE_NON_INTERACTIVE", "1")
+	t.Setenv("FUSE_HOOK_TIMEOUT", "4s")
+
+	// Start an isolated monitor against the same DB and verify the actual
+	// authenticated pending request instead of timing a human's response.
+	database, err := db.OpenDB(config.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	secret, err := database.EnsureApprovalSecret(config.SecretPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	monitor, err := approve.NewManager(database, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binaryPath, "hook", "evaluate")
+	cmd.Stdin = strings.NewReader(fmt.Sprintf(`{"tool_name":"Bash","tool_input":{"command":"python nonexistent_script.py"},"session_id":"perf-pending","cwd":%q}`, cwd))
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	start := time.Now()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	limit := time.NewTimer(500 * time.Millisecond)
+	defer limit.Stop()
+	for {
+		rows, err := monitor.CurrentPendingRequests()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) > 0 {
+			if len(rows) != 1 || rows[0].Command != "python nonexistent_script.py" || rows[0].SessionID != "perf-pending" || rows[0].Source != "hook" {
+				t.Fatal("unexpected verified pending request")
+			}
+			elapsed := time.Since(start)
+			t.Logf("Cold hook verified pending visible after %s", elapsed)
+			if elapsed > 500*time.Millisecond {
+				t.Fatal("pending request took over 500ms to become visible")
+			}
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-limit.C:
+			t.Fatal("no verified pending request within 500ms")
+		case err := <-done:
+			t.Fatalf("hook exited before a verified pending request: %v", err)
+		}
+	}
+
+	// Do not authorize the fixture: monitor availability must not grant access.
+	// The actual child must return the pending directive and retire its request.
+	var exitErr *exec.ExitError
+	if err := <-done; !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 || ctx.Err() != nil {
+		t.Fatalf("hook should fail closed on its own deadline: %v", err)
+	}
+	if stdout.Len() != 0 || !strings.Contains(stderr.String(), "fuse:PENDING_APPROVAL") || time.Since(start) < time.Second {
+		t.Fatalf("unexpected pending timeout response: stdout=%q, stderr=%q", stdout.String(), stderr.String())
+	}
+	if rows, err := database.ListPendingRequests(); err != nil || len(rows) != 0 {
+		t.Fatalf("pending request not retired after timeout: %d rows: %v", len(rows), err)
 	}
 }
 
@@ -422,8 +516,8 @@ func TestReleaseCheckMCPWarmPathPerf(t *testing.T) {
 	requireReleaseCheck(t)
 
 	stats := measureDurations(t, 2000, func() {
-		if got := core.ClassifyMCPTool("delete_stack", map[string]interface{}{"name": "prod"}); got != core.DecisionCaution {
-			t.Fatalf("ClassifyMCPTool(delete_stack) = %s, want CAUTION", got)
+		if got := core.ClassifyMCPTool("delete_stack", map[string]interface{}{"name": "prod"}); got != core.DecisionApproval {
+			t.Fatalf("ClassifyMCPTool(delete_stack) = %s, want APPROVAL", got)
 		}
 	})
 	logLatencyStats(t, "PERF-002A", stats)

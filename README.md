@@ -60,7 +60,7 @@ sudo apk add --allow-untrusted fuse.apk
 # Windows PowerShell
 irm https://raw.githubusercontent.com/php-workx/fuse/main/install.ps1 | iex
 
-# From source (requires Go 1.25.8+)
+# From source (requires Go 1.26+)
 go install github.com/php-workx/fuse/cmd/fuse@latest
 ```
 
@@ -98,7 +98,7 @@ how to [recognize and fix a stale hook binary](docs/QUICKSTART.md#detecting-a-st
 
 - **Not a sandbox** — hook mode has a TOCTOU window (the agent executes after fuse allows)
 - **Not a replacement for OS-level security** (seccomp, AppArmor, containers)
-- **Not infallible** — classification is heuristic and regex-based
+- **Not infallible** — classification combines heuristic rules with bounded structural shell analysis
 - **Not a monitoring daemon** — it runs per-invocation, not as a background service
 
 See [docs/TRUST_MODEL.md](docs/TRUST_MODEL.md) for the full security model, threat

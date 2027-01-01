@@ -75,7 +75,7 @@ func (b *shellEvidenceBudget) visitScript(ctx context.Context, command string, d
 		b.evidence.Merge(incompleteEvidence(EvidenceBudgetExhausted))
 		return
 	}
-	prog, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	prog, err := parseCompleteBash(command)
 	if err != nil {
 		b.evidence.Merge(incompleteEvidence(EvidenceParseError))
 		return
@@ -777,7 +777,7 @@ func literalLeadingCD(command string) (string, bool) {
 	if DetectShellType(command) != ShellBash {
 		return "", false
 	}
-	prog, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	prog, err := parseCompleteBash(command)
 	if err != nil || len(prog.Stmts) != 1 || len(prog.Stmts[0].Redirs) != 0 {
 		return "", false
 	}
@@ -796,7 +796,7 @@ func boundedRestrictionCandidates(command string) []string {
 	if DetectShellType(command) != ShellBash {
 		return append(candidates, splitSimpleCompound(command)...)
 	}
-	prog, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	prog, err := parseCompleteBash(command)
 	if err != nil {
 		return candidates
 	}

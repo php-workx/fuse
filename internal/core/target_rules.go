@@ -570,7 +570,7 @@ func assessTargetCommand(command string) targetAssessment {
 	if !targetCommandName(name) && !packageTargetRunner(name) {
 		return targetAssessment{}
 	}
-	prog, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	prog, err := parseCompleteBash(command)
 	if err != nil || len(prog.Stmts) != 1 {
 		return targetAssessment{}
 	}

@@ -12,6 +12,7 @@ import (
 
 // EventRecord represents one persisted fuse event.
 type EventRecord struct {
+	EventAnalysis
 	ID                 int64  `json:"id"`
 	Timestamp          string `json:"timestamp"`
 	SessionID          string `json:"session_id,omitempty"`
@@ -54,12 +55,17 @@ type EventFilter struct {
 
 // EventSummary aggregates local usage for debugging and dogfooding.
 type EventSummary struct {
-	Total         int            `json:"total"`
-	ByDecision    map[string]int `json:"by_decision"`
-	ByAgent       map[string]int `json:"by_agent"`
-	BySource      map[string]int `json:"by_source"`
-	BySourceAgent map[string]int `json:"by_source_agent"`
-	ByWorkspace   map[string]int `json:"by_workspace"`
+	ByAnalysisStatus      map[string]int `json:"by_analysis_status"`
+	ByAnalysisReason      map[string]int `json:"by_analysis_reason"`
+	ByPolicyState         map[string]int `json:"by_policy_state"`
+	AnalysisBySourceAgent map[string]int `json:"analysis_by_source_agent"`
+	ApprovalBySourceAgent map[string]int `json:"approval_by_source_agent"`
+	Total                 int            `json:"total"`
+	ByDecision            map[string]int `json:"by_decision"`
+	ByAgent               map[string]int `json:"by_agent"`
+	BySource              map[string]int `json:"by_source"`
+	BySourceAgent         map[string]int `json:"by_source_agent"`
+	ByWorkspace           map[string]int `json:"by_workspace"`
 }
 
 // credentialPatterns defines patterns to scrub from command strings before storage.
@@ -144,6 +150,8 @@ func ScrubCredentials(command string) string {
 
 // LogEvent inserts an event record with credential scrubbing and normalized path metadata.
 func (d *DB) LogEvent(record *EventRecord) error {
+	record.normalize()
+	reasonCodes := encodeAnalysisCodes(record.AnalysisReasonCodes)
 	record.Command = ScrubCredentials(record.Command)
 	record.Reason = ScrubCredentials(record.Reason)
 	record.Metadata = ScrubCredentials(record.Metadata)
@@ -168,9 +176,10 @@ func (d *DB) LogEvent(record *EventRecord) error {
 		INSERT INTO events (
 			session_id, command, decision, structural_decision, profile, rule_id, reason, duration_ms, metadata,
 			source, agent, cwd, workspace_root, file_inspected, approval_id, user_response, execution_exit_code,
-			judge_decision, judge_confidence, judge_reasoning, judge_applied, judge_provider, judge_latency_ms, judge_error
+			judge_decision, judge_confidence, judge_reasoning, judge_applied, judge_provider, judge_latency_ms, judge_error,
+        analysis_status, minimum_decision, effective_decision, analysis_reason_codes, policy_state, analysis_subcommands, analysis_inputs
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		record.SessionID,
 		record.Command,
@@ -196,6 +205,7 @@ func (d *DB) LogEvent(record *EventRecord) error {
 		record.JudgeProvider,
 		record.JudgeLatencyMs,
 		record.JudgeError,
+		record.AnalysisStatus, record.MinimumDecision, record.EffectiveDecision, reasonCodes, record.PolicyState, record.AnalysisSubcommands, record.AnalysisInputs,
 	)
 	if err != nil {
 		return fmt.Errorf("log event: %w", err)
@@ -236,7 +246,8 @@ func (d *DB) ListEvents(filter *EventFilter) ([]EventRecord, error) {
 	var qb strings.Builder
 	qb.WriteString(`SELECT id, timestamp, session_id, command, decision, structural_decision, profile, rule_id, reason, duration_ms, metadata,
 		source, agent, cwd, workspace_root, file_inspected, approval_id, user_response, execution_exit_code,
-		judge_decision, judge_confidence, judge_reasoning, judge_applied, judge_provider, judge_latency_ms, judge_error
+		judge_decision, judge_confidence, judge_reasoning, judge_applied, judge_provider, judge_latency_ms, judge_error,
+        analysis_status, minimum_decision, effective_decision, analysis_reason_codes, policy_state, analysis_subcommands, analysis_inputs
 		FROM events`)
 	if len(clauses) > 0 {
 		qb.WriteString(" WHERE ")
@@ -271,7 +282,8 @@ func (d *DB) ListEventsForReplay(limit int) ([]EventRecord, error) {
 	var qb strings.Builder
 	qb.WriteString(`SELECT id, timestamp, session_id, command, decision, structural_decision, profile, rule_id, reason, duration_ms, metadata,
 		source, agent, cwd, workspace_root, file_inspected, approval_id, user_response, execution_exit_code,
-		judge_decision, judge_confidence, judge_reasoning, judge_applied, judge_provider, judge_latency_ms, judge_error
+		judge_decision, judge_confidence, judge_reasoning, judge_applied, judge_provider, judge_latency_ms, judge_error,
+        analysis_status, minimum_decision, effective_decision, analysis_reason_codes, policy_state, analysis_subcommands, analysis_inputs
 		FROM events ORDER BY id ASC`)
 	var args []any
 	if limit > 0 {
@@ -304,11 +316,12 @@ func scanEventRow(rows *sql.Rows) (EventRecord, error) {
 	var event EventRecord
 	var sessionID, command, decision, structuralDecision, profile, ruleID, reason, metadata sql.NullString
 	var source, agent, cwd, workspaceRoot, approvalID, userResponse sql.NullString
-	var fileInspected sql.NullInt64
+	var fileInspected, durationMs sql.NullInt64
 	var executionExitCode sql.NullInt64
 	var judgeDecision, judgeReasoning, judgeProvider, judgeError sql.NullString
 	var judgeConfidence sql.NullFloat64
 	var judgeApplied, judgeLatencyMs sql.NullInt64
+	var reasonCodes string
 	if err := rows.Scan(
 		&event.ID,
 		&event.Timestamp,
@@ -319,7 +332,7 @@ func scanEventRow(rows *sql.Rows) (EventRecord, error) {
 		&profile,
 		&ruleID,
 		&reason,
-		&event.DurationMs,
+		&durationMs,
 		&metadata,
 		&source,
 		&agent,
@@ -336,6 +349,7 @@ func scanEventRow(rows *sql.Rows) (EventRecord, error) {
 		&judgeProvider,
 		&judgeLatencyMs,
 		&judgeError,
+		&event.AnalysisStatus, &event.MinimumDecision, &event.EffectiveDecision, &reasonCodes, &event.PolicyState, &event.AnalysisSubcommands, &event.AnalysisInputs,
 	); err != nil {
 		return EventRecord{}, fmt.Errorf("scan event: %w", err)
 	}
@@ -346,6 +360,7 @@ func scanEventRow(rows *sql.Rows) (EventRecord, error) {
 	event.Profile = profile.String
 	event.RuleID = ruleID.String
 	event.Reason = reason.String
+	event.DurationMs = durationMs.Int64
 	event.Metadata = metadata.String
 	event.Source = source.String
 	event.Agent = agent.String
@@ -365,6 +380,8 @@ func scanEventRow(rows *sql.Rows) (EventRecord, error) {
 	event.JudgeProvider = judgeProvider.String
 	event.JudgeLatencyMs = judgeLatencyMs.Int64
 	event.JudgeError = judgeError.String
+	event.AnalysisReasonCodes = decodeAnalysisCodes(reasonCodes)
+	event.normalize()
 	return event, nil
 }
 
@@ -435,6 +452,9 @@ func (d *DB) SummarizeEvents() (EventSummary, error) {
 		return EventSummary{}, fmt.Errorf("iterate source/agent summary: %w", err)
 	}
 
+	if err := d.summarizeEventAnalysis(&summary); err != nil {
+		return EventSummary{}, err
+	}
 	return summary, nil
 }
 
@@ -473,7 +493,7 @@ type PolicyRecommendation struct {
 }
 
 // FrequentApprovals returns commands that were classified as APPROVAL and approved
-// by the user multiple times. These are candidates for policy rules.
+// by the user multiple times with a known shell action. These are candidates for policy rules.
 func (d *DB) FrequentApprovals(minCount int) ([]PolicyRecommendation, error) {
 	if minCount <= 0 {
 		minCount = 3
@@ -482,11 +502,20 @@ func (d *DB) FrequentApprovals(minCount int) ([]PolicyRecommendation, error) {
 		SELECT command, COUNT(*) as cnt, decision, reason
 		FROM events
 		WHERE decision = 'APPROVAL'
+		  AND source = 'tui'
+		  AND metadata = ?
+		  AND user_response IN (
+		    'approved_via_tui (scope: once)',
+		    'approved_via_tui (scope: command)',
+		    'approved_via_tui (scope: session)',
+		    'approved_via_tui (scope: forever)'
+		  )
+		  AND trim(command, char(9,10,11,12,13,32)) <> ''
 		GROUP BY command
 		HAVING cnt >= ?
 		ORDER BY cnt DESC
 		LIMIT 20
-	`, minCount)
+	`, shellApprovalActionMetadata, minCount)
 	if err != nil {
 		return nil, fmt.Errorf("query frequent approvals: %w", err)
 	}

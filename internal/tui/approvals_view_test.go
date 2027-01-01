@@ -713,3 +713,59 @@ func TestApprovalsView_PurgeRequiresValidManager(t *testing.T) {
 		t.Fatal("invalid signing key permitted purge")
 	}
 }
+
+func TestApprovalsView_OnlyVerifiedShellRequestsBecomeRecommendations(t *testing.T) {
+	t.Setenv("FUSE_HOME", t.TempDir())
+	database := openTestDB(t)
+	secret := []byte("01234567890123456789012345678901")
+	mgr, err := approve.NewManager(database, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, action := range []string{"shell", "native_file", "mcp_tool", "", "unexpected-kind"} {
+		command := fmt.Sprintf("synthetic-request-%d", i)
+		req, err := mgr.QueueApprovalRequest(context.Background(), approve.ApprovalRequest{
+			DecisionKey: command, Command: command, ActionKind: action, Source: "hook", SessionID: "session",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		model := NewApprovalsModel(database, secret)
+		model.SetPending([]db.PendingRequest{req})
+		if result := model.approveCmd("once")().(approveResultMsg); result.err != nil {
+			t.Fatal(result.err)
+		}
+	}
+	req, err := mgr.QueueApprovalRequest(context.Background(), approve.ApprovalRequest{
+		DecisionKey: "tampered", Command: "synthetic-tampered", ActionKind: "native_file",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ActionKind = "shell"
+	model := NewApprovalsModel(database, secret)
+	model.SetPending([]db.PendingRequest{req})
+	if result := model.approveCmd("once")().(approveResultMsg); result.err == nil {
+		t.Fatal("tampered signed action kind must not produce an approval")
+	}
+	recs, err := database.FrequentApprovals(1)
+	if err != nil || len(recs) != 1 || recs[0].Command != "synthetic-request-0" || recs[0].Count != 1 {
+		t.Fatalf("recommendations must reflect verified shell action kind: %+v, %v", recs, err)
+	}
+	events, err := database.ListEvents(&db.EventFilter{Limit: 10})
+	if err != nil || len(events) != 5 {
+		t.Fatalf("missing response events: %+v, %v", events, err)
+	}
+	expected := map[string]string{
+		"synthetic-request-0": "approval-action:shell",
+		"synthetic-request-1": "approval-action:native_file",
+		"synthetic-request-2": "approval-action:mcp_tool",
+		"synthetic-request-3": "approval-action:unknown",
+		"synthetic-request-4": "approval-action:unknown",
+	}
+	for _, event := range events {
+		if event.Metadata != expected[event.Command] || event.UserResponse != "approved_via_tui (scope: once)" || event.Source != "tui" {
+			t.Fatalf("unexpected approval observation: %+v", event)
+		}
+	}
+}

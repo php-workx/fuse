@@ -70,7 +70,7 @@ func LoadMode() (config.FuseMode, error) {
 // Fingerprint describes effective enforcement, ignoring timestamps, LKG source
 // and observation-only settings. Bump classifierVersion on rules changes.
 func (s Snapshot) Fingerprint() string {
-	classifierVersion := "fuse-classifier-v2"
+	classifierVersion := "fuse-classifier-v3"
 	if info, ok := debug.ReadBuildInfo(); ok {
 		classifierVersion += ":" + info.Main.Version
 		for _, setting := range info.Settings {

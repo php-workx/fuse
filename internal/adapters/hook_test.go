@@ -129,20 +129,20 @@ func TestRunHook_MCP(t *testing.T) {
 func TestRunHook_MCP_DestructiveAction(t *testing.T) {
 	enableHookForTest(t)
 	t.Setenv("FUSE_NON_INTERACTIVE", "1")
-	// MCP tool with a destructive-prefix action should emit CAUTION and continue.
+	// MCP tool with a destructive-prefix action must be denied without user approval.
 	input := `{"tool_name":"mcp__server__delete_items","tool_input":{"id":"123"},"session_id":"test","cwd":"/tmp"}`
 	stdin := strings.NewReader(input)
 	stderr := &bytes.Buffer{}
 
 	exitCode := RunHook(stdin, stderr)
 
-	if exitCode != 0 {
-		t.Errorf("expected exit code 0 for MCP caution tool, got %d", exitCode)
+	if exitCode != 2 {
+		t.Errorf("expected exit code 2 for MCP destructive tool without approval, got %d", exitCode)
 	}
 
 	stderrStr := stderr.String()
-	if !strings.Contains(stderrStr, "CAUTION") {
-		t.Errorf("expected CAUTION directive in stderr, got: %s", stderrStr)
+	if !strings.Contains(stderrStr, "fuse:PENDING_APPROVAL") && !strings.Contains(stderrStr, "fuse:APPROVAL_NOT_AVAILABLE") {
+		t.Errorf("expected approval/denial directive in stderr, got: %s", stderrStr)
 	}
 }
 

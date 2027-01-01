@@ -17,16 +17,22 @@ import (
 )
 
 type replayEventsOptions struct {
-	dbPath  string
-	limit   int
-	json    bool
-	top     int
-	profile string
+	schemaVersion int
+	dbPath        string
+	limit         int
+	json          bool
+	top           int
+	profile       string
 }
 
 type replayEventsReport struct {
-	UnreplayableEvents                   int                         `json:"unreplayable_events"`
 	UnrecognizedHistoricalDecisionEvents int                         `json:"unrecognized_historical_decision_events"`
+	UnreplayableEvents                   int                         `json:"unreplayable_events"`
+	ClassificationErrorCount             int                         `json:"classification_error_count"`
+	HistoricalAnalysisByStatus           map[string]int              `json:"historical_analysis_by_status"`
+	HistoricalPolicyByState              map[string]int              `json:"historical_policy_by_state"`
+	ReplayDriftBySourceAgent             map[string]int              `json:"replay_drift_by_source_agent"`
+	ReplayArtifactBySourceAgent          map[string]int              `json:"replay_artifact_by_source_agent"`
 	NonShellEvents                       int                         `json:"non_shell_events"`
 	ComparableUniqueKeys                 int                         `json:"comparable_unique_keys"`
 	ComparableHistoricalApprovalKeys     int                         `json:"comparable_historical_approval_keys"`
@@ -98,6 +104,7 @@ func init() {
 	testReplayEventsCmd.Flags().StringVar(&replayEventsOpts.dbPath, "db", "", "Path to events database (default: configured Fuse database path)")
 	testReplayEventsCmd.Flags().IntVar(&replayEventsOpts.limit, "limit", 0, "Maximum number of events to replay (0 = all)")
 	testReplayEventsCmd.Flags().BoolVar(&replayEventsOpts.json, "json", false, "Emit JSON")
+	testReplayEventsCmd.Flags().IntVar(&replayEventsOpts.schemaVersion, "schema-version", 1, "JSON format: 1 legacy, 2 aggregate without request details")
 	testReplayEventsCmd.Flags().IntVar(&replayEventsOpts.top, "top", 20, "Number of clusters to show per cluster type (0 = all)")
 	testReplayEventsCmd.Flags().StringVar(&replayEventsOpts.profile, "profile", "",
 		"Evaluate profile without judge (default: structural only; current, relaxed, balanced, strict)")
@@ -105,6 +112,9 @@ func init() {
 }
 
 func runReplayEvents(opts *replayEventsOptions) error {
+	if err := validateDiagnosticVersion(opts.schemaVersion, opts.json); err != nil {
+		return err
+	}
 	snapshot, err := runtimepolicy.Load(false)
 	if err != nil {
 		return err
@@ -116,6 +126,9 @@ func runReplayEvents(opts *replayEventsOptions) error {
 	if _, statErr := os.Stat(dbPath); statErr != nil {
 		if os.IsNotExist(statErr) {
 			if opts.json {
+				if opts.schemaVersion == 2 {
+					return writeReplayV2(os.Stdout, &replayEventsReport{})
+				}
 				fmt.Println("{}")
 			} else {
 				fmt.Println("No fuse events database found.")
@@ -144,6 +157,9 @@ func runReplayEvents(opts *replayEventsOptions) error {
 	}
 
 	if opts.json {
+		if opts.schemaVersion == 2 {
+			return writeReplayV2(os.Stdout, report)
+		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(report)
@@ -161,12 +177,14 @@ func buildReplayEventsReport(
 	}
 
 	report := &replayEventsReport{
-		HistoricalByDecision:  make(map[string]int),
-		CurrentByDecision:     make(map[string]int),
-		DecisionMatrix:        make(map[string]map[string]int),
-		Profile:               "structural",
-		AnalysisByStatus:      make(map[string]int),
-		MandatoryReasonCounts: make(map[string]int),
+		HistoricalByDecision:       make(map[string]int),
+		CurrentByDecision:          make(map[string]int),
+		DecisionMatrix:             make(map[string]map[string]int),
+		Profile:                    "structural",
+		AnalysisByStatus:           make(map[string]int),
+		MandatoryReasonCounts:      make(map[string]int),
+		HistoricalAnalysisByStatus: make(map[string]int), HistoricalPolicyByState: make(map[string]int),
+		ReplayDriftBySourceAgent: make(map[string]int), ReplayArtifactBySourceAgent: make(map[string]int),
 	}
 	if cfg != nil {
 		report.Profile = cfg.Profile
@@ -183,7 +201,7 @@ func buildReplayEventsReport(
 
 	for i := range events {
 		event := &events[i]
-		oldDecision := recordHistoricalDecision(report, event.Decision)
+		oldDecision := recordHistoricalReplayMetadata(report, event)
 		if !replayableShellEvent(report, event) {
 			continue
 		}
@@ -196,6 +214,7 @@ func buildReplayEventsReport(
 			URLPolicy:  urls,
 		}, evaluator)
 		if err != nil {
+			report.ClassificationErrorCount++
 			report.ClassificationErrors = append(report.ClassificationErrors, replayClassificationError{
 				EventID: event.ID,
 				Error:   db.ScrubCredentials(err.Error()),
@@ -214,6 +233,7 @@ func buildReplayEventsReport(
 			approvalPromptKeys[result.DecisionKey] = true
 			if isReplayDriftApprovalCandidate(result) {
 				report.ReplayDriftApprovalEvents++
+				report.ReplayDriftBySourceAgent[replaySourceAgent(event)]++
 				driftPromptKeys[result.DecisionKey] = true
 				addReplayCluster(driftClusters, event, result, oldDecision)
 				continue
@@ -221,6 +241,7 @@ func buildReplayEventsReport(
 			liveKeys[result.DecisionKey] = true
 			if fingerprint, ok := replayArtifactFingerprint(event.Command, result); ok {
 				report.ReplayArtifactApprovalEvents++
+				report.ReplayArtifactBySourceAgent[replaySourceAgent(event)]++
 				artifactPromptKeys[result.DecisionKey] = true
 				addReplayArtifactCluster(artifactClusters, event, result, oldDecision, fingerprint)
 				continue

@@ -71,14 +71,14 @@ func handleNativeFileTool(ctx context.Context, req HookRequest, stderr io.Writer
 			result,
 			result.Decision,
 			result.Decision,
-			resolvedProfile(cfg),
+			snapshot,
 			nil,
 		)
 		return 2
 	case core.DecisionApproval:
 		return handleApproval(ctx, stderr, hookApprovalInput{
 			req: req, result: result,
-			cfg: cfg, dryRun: dryRun,
+			cfg: cfg, dryRun: dryRun, policyState: string(snapshot.Policy.State),
 			authorization: authorization,
 			raw:           formatNativeFileCommand(req.ToolName, paths), verify: verify,
 		})
