@@ -89,6 +89,18 @@ func sameGrantSnapshot(expected, current Approval) bool {
 		equalGrantExpiry(expected.ExpiresAt, current.ExpiresAt) && (expected.HMAC == "" || expected.HMAC == current.HMAC)
 }
 
+// readExactGrant reads the full authenticated row under an existing local write
+// transaction. Browser-safe projections remain separately bounded; local
+// revocation and repair must compare every originally signed field.
+func readExactGrant(ctx context.Context, tx *sql.Tx, id string) (Approval, error) {
+	var a Approval
+	err := tx.QueryRowContext(ctx, `
+ SELECT id,decision_key,decision,scope,COALESCE(session_id,''),hmac,created_at,consumed_at,expires_at,signature_version,pending_id
+ FROM approvals WHERE id=?`, id).Scan(&a.ID, &a.DecisionKey, &a.Decision, &a.Scope, &a.SessionID,
+		&a.HMAC, &a.CreatedAt, &a.ConsumedAt, &a.ExpiresAt, &a.SignatureVersion, &a.PendingID)
+	return a, err
+}
+
 // RevokeVerifiedGrant arbitrates against consume/activation under the existing
 // immediate write transaction. An unsigned history snapshot may omit HMAC, but
 // every signed field must match and the current envelope must authenticate.
@@ -101,15 +113,14 @@ func (d *DB) RevokeVerifiedGrant(ctx context.Context, expected Approval, verify 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	item, err := scanGrant(tx.QueryRowContext(ctx, readGrantSQL, expected.ID, expected.ID, expected.ID, 1))
+	a, err := readExactGrant(ctx, tx, expected.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrGrantNotCurrent
 	}
 	if err != nil {
 		return err
 	}
-	a := item.Grant
-	if item.Oversized || a.ConsumedAt != nil || !sameGrantSnapshot(expected, a) {
+	if a.ConsumedAt != nil || !sameGrantSnapshot(expected, a) {
 		return ErrGrantNotCurrent
 	}
 	if verifyErr := verify(a); verifyErr != nil {

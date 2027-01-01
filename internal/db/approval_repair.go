@@ -21,11 +21,7 @@ func (d *DB) RepairInvalidGrant(ctx context.Context, expected Approval, verify f
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var a Approval
-	err = tx.QueryRowContext(ctx, `
- SELECT id,decision_key,decision,scope,COALESCE(session_id,''),hmac,created_at,consumed_at,expires_at,signature_version,pending_id
- FROM approvals WHERE id=?`, expected.ID).Scan(&a.ID, &a.DecisionKey, &a.Decision, &a.Scope, &a.SessionID,
-		&a.HMAC, &a.CreatedAt, &a.ConsumedAt, &a.ExpiresAt, &a.SignatureVersion, &a.PendingID)
+	a, err := readExactGrant(ctx, tx, expected.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrGrantNotCurrent
 	}

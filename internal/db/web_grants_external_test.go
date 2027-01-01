@@ -229,3 +229,65 @@ func TestGrantRecoveryRefusesCanceledOrChangedState(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLocalRevocationPreservesExactLongGrantIdentity(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.db")
+	writer, err := db.OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	secret, err := db.EnsureSecret(filepath.Join(dir, "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := approve.NewManager(writer, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := db.OpenReadDB(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	for _, length := range []int{1024, 1025} {
+		session := strings.Repeat("s", length)
+		key := core.AuthorizationKeyV2(secret, false, session)
+		if err := manager.CreateApproval(key, "APPROVAL", "forever", session); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := writer.ListApprovals(10)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("history %+v %v", rows, err)
+		}
+		grant := rows[0]
+		if grant.SessionID != session {
+			t.Fatal("local snapshot truncated")
+		}
+		projected, err := reader.GrantRow(ctx, grant.ID)
+		if err != nil || projected.Oversized != (length > 1024) || len(projected.Grant.SessionID) != 1024 {
+			t.Fatalf("bounded projection length %d oversized=%t err=%v", len(projected.Grant.SessionID), projected.Oversized, err)
+		}
+		if length > 1024 {
+			if err := manager.RevokeGrant(ctx, projected.Grant); !errors.Is(err, db.ErrGrantNotCurrent) {
+				t.Fatalf("truncated identity accepted: %v", err)
+			}
+		}
+		changed := grant
+		changed.SessionID += "!"
+		if err := manager.RevokeGrant(ctx, changed); !errors.Is(err, db.ErrGrantNotCurrent) {
+			t.Fatalf("changed identity accepted: %v", err)
+		}
+		if err := manager.RepairInvalidGrant(ctx, grant); !errors.Is(err, db.ErrGrantStillValid) {
+			t.Fatalf("valid grant not retained by repair: %v", err)
+		}
+		if err := manager.RevokeGrant(ctx, grant); err != nil {
+			t.Fatalf("exact grant of length %d could not be revoked: %v", length, err)
+		}
+		if _, err := reader.GrantRow(ctx, grant.ID); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("revoked grant remains: %v", err)
+		}
+	}
+}

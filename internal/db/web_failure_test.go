@@ -152,8 +152,11 @@ func TestWebReadPrivateRegularStateRequired(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("short"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadExistingApprovalSecret(secret); err == nil {
-		t.Fatal("short secret accepted")
+	if err := os.Chmod(secret, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadExistingApprovalSecret(secret); err == nil || err.Error() != "invalid approval secret length" {
+		t.Fatalf("short secret did not fail length validation: %v", err)
 	}
 }
 
