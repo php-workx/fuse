@@ -189,3 +189,49 @@ func TestExpiredIdleSessionClosesStreams(t *testing.T) {
 		t.Fatal("idle session signal not closed")
 	}
 }
+
+func TestOpaqueCursorCapacityAndRevokedSession(t *testing.T) {
+	auth := newAuth(time.Now)
+	defer auth.close()
+	code, err := auth.issuePairing()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := auth.pair(code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := auth.authenticate(token, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := auth.pendingCursor(id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token, err := auth.pendingCursor(id, 1); err != nil || token != first {
+		t.Fatal("existing cursor changed")
+	}
+	for position := 2; position <= maxCursors; position++ {
+		if _, err := auth.pendingCursor(id, int64(position)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	latest, err := auth.pendingCursor(id, maxCursors+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.resolveCursor(id, first); !errors.Is(err, errHandle) {
+		t.Fatalf("cursor cap %v", err)
+	}
+	if position, err := auth.resolveCursor(id, latest); err != nil || position != maxCursors+1 {
+		t.Fatalf("latest cursor %d %v", position, err)
+	}
+	auth.revoke(id)
+	if _, err := auth.pendingCursor(id, 1); !errors.Is(err, errUnauthorized) {
+		t.Fatalf("revoked cursor creation %v", err)
+	}
+	if _, err := auth.resolveCursor(id, latest); !errors.Is(err, errUnauthorized) {
+		t.Fatalf("revoked cursor resolution %v", err)
+	}
+}

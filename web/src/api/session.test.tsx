@@ -63,3 +63,39 @@ it('accepts a writable session and posts only the opaque revision and explicit d
   expect(screen.getByText('true/false')).toBeVisible();
   expect(fetcher.mock.calls.filter(([path])=>path.endsWith('/response'))).toHaveLength(1);
 });
+
+it('uses CORS fetch mode for local POSTs while retaining no-referrer and no credentials',async()=>{
+  const writable={...renewed,read_only:false};
+  const fetcher=vi.fn(async(path:string,options?:RequestInit)=>{
+    if(path==='/api/v1/session/pair')return json({...writable,token});
+    if(path==='/api/v1/status')return json(status);
+    if(path.endsWith('/reveal'))return json({complete:true});
+    if(path.endsWith('/response'))return json({recorded:true,audited:true});
+    if(path.endsWith('/revoke'))return json({revoked:true});
+    if(path==='/api/v1/session/logout')return json({logged_out:true});
+    throw new Error('unexpected path '+String(options?.method));
+  });
+  vi.stubGlobal('fetch',fetcher);
+  function ModeProbe(){
+    const session=useSession();
+    const signal=new AbortController().signal;
+    return <><div>{session.phase}</div><button onClick={()=>void session.pair(token)}>Pair</button>
+      <button onClick={()=>void session.detail('pending',token,true,signal)}>Reveal</button>
+      <button onClick={()=>void session.respond(token,token,'approve','once',signal)}>Respond</button>
+      <button onClick={()=>void session.revoke(token,token,signal)}>Revoke</button>
+      <button onClick={()=>void session.logout()}>Logout</button></>;
+  }
+  render(<SessionProvider><ModeProbe/></SessionProvider>);
+  await act(async()=>fireEvent.click(screen.getByRole('button',{name:'Pair'})));
+  expect(screen.getByText('paired')).toBeVisible();
+  for(const name of ['Reveal','Respond','Revoke','Logout'])await act(async()=>fireEvent.click(screen.getByRole('button',{name})));
+  const posts=fetcher.mock.calls.filter(([,options])=>options?.method==='POST');
+  expect(posts).toHaveLength(5);
+  for(const [path,options] of posts){
+    expect(path).toMatch(/^\/api\/v1\//);
+    expect(options).toMatchObject({mode:'cors',referrerPolicy:'no-referrer',credentials:'omit',redirect:'error'});
+  }
+  const reads=fetcher.mock.calls.filter(([,options])=>options?.method==='GET');
+  expect(reads.length).toBeGreaterThan(0);
+  expect(reads.every(([,options])=>options?.mode==='same-origin')).toBe(true);
+});

@@ -60,7 +60,10 @@ with tempfile.TemporaryDirectory(prefix="fuse-web-approval-") as tmp:
             page.add_init_script(path=str(repo / "web/node_modules/axe-core/axe.min.js"))
             page.goto(url)
             page.get_by_label("Pairing code", exact=True).fill(code)
-            page.get_by_role("button", name="Connect", exact=True).click()
+            with page.expect_response(lambda response: response.url.endswith("/api/v1/session/pair")) as pairing:
+                page.get_by_role("button", name="Connect", exact=True).click()
+            paired=pairing.value
+            assert paired.status==200, f"{engine} pairing status {paired.status}; origin={paired.request.all_headers().get('origin')}; fetch-site={paired.request.all_headers().get('sec-fetch-site')}"
             expect(page.get_by_text("Approval enabled", exact=True)).to_be_visible(timeout=10000)
             expect(page.get_by_text("Live updates", exact=True)).to_be_visible()
             page.get_by_role("link", name=re.compile("Approvals")).click()
@@ -151,9 +154,18 @@ with tempfile.TemporaryDirectory(prefix="fuse-web-approval-") as tmp:
                 }""",{"url":url+path,"bearer":bearer,"payload":payload})
                 assert rejected,"foreign-origin browser received an authenticated mutation response"
                 attacker.close()
-                expect(second.get_by_role("button",name="Approve once")).to_be_enabled()
+                assert competing.poll() is None, "foreign origin resolved the pending request"
             finally:
                 hostile.shutdown();hostile.server_close();worker.join(timeout=3)
+            # A background queue invalidation can deliberately discard a
+            # displayed review while the second browser is being paired.
+            # Explicitly review the still-pending item again before the only
+            # mutation, rather than expecting an old dialog to stay actionable.
+            if page.get_by_role("dialog",name="Review pending request").is_visible():
+                page.get_by_role("button",name="Close pending review").click()
+            page.get_by_role("button",name="Review request").first.click()
+            page.get_by_role("button",name="Reveal operation").click()
+            expect(page.get_by_text("echo fuse-web-action-competing",exact=True)).to_be_visible(timeout=5000)
             page.get_by_role("button",name="Approve once",exact=True).click()
             expect(page.get_by_text("Response recorded",exact=True)).to_be_visible(timeout=5000)
             assert competing.wait(timeout=8)==0

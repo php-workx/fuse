@@ -252,3 +252,27 @@ it('confirms an older grant by its reference and reports uncertain revocation wi
   expect(await screen.findByText('Revocation outcome unknown')).toBeVisible();
   expect(bodies).toEqual([{revision,confirm:'revoke'}]);
 });
+
+it('temporarily hides grant detail during a refresh and restores it only for the same verified grant',async()=>{
+  const revision='D'.repeat(42)+'A',grantHandle='E'.repeat(42)+'A';
+  const grant={handle:grantHandle,reference:'a'.repeat(24),decision:'APPROVAL',scope:'command',status:'active',created_at:now,expires_at:view.idle_expires_at,revocable:true};
+  const page={items:[grant],database:'ready',secret:'available',rejected_in_page:0};
+  let deferRefresh=false,resolveRefresh:((response:Response)=>void)|undefined;
+  const {send}=mount(<ApprovalsView/>,path=>{
+    if(path==='/api/v1/grants?limit=100')return deferRefresh?new Promise<Response>(resolve=>{resolveRefresh=resolve;}):json(page);
+    if(path==='/api/v1/grants/'+grantHandle+'/reveal')return json({...detail,available:true,action_kind:'shell',summary:{...grant,revision}});
+  },true);
+  fireEvent.click(await screen.findByRole('button',{name:'Review revocation'}));
+  fireEvent.click(screen.getByRole('button',{name:'Reveal grant operation'}));
+  expect(await screen.findByText(detail.command)).toBeVisible();
+  expect(screen.getByRole('button',{name:'Revoke grant'})).toBeEnabled();
+  deferRefresh=true;
+  await act(async()=>send(1,['events']));
+  await waitFor(()=>expect(resolveRefresh).toBeDefined());
+  expect(screen.queryByText(detail.command)).not.toBeInTheDocument();
+  expect(screen.getByRole('button',{name:'Revoke grant'})).toBeDisabled();
+  deferRefresh=false;
+  await act(async()=>resolveRefresh?.(json(page)));
+  expect(await screen.findByText(detail.command)).toBeVisible();
+  expect(screen.getByRole('button',{name:'Revoke grant'})).toBeEnabled();
+});

@@ -39,10 +39,13 @@ export function GrantHistory(){
   const clearDetail=()=>{controller.current?.abort();setDetail(null);setConfirmed(false);setRevealing(false);setRevealError(false);};
   const selectGrant=(item:GrantItem|null)=>{clearDetail();setSelected(item);};
   useEffect(()=>()=>controller.current?.abort(),[]);
+  // Hide details and disable mutation while an invalidated query is fetching.
+  // Keep the local reveal only until the refreshed verified row can be compared.
+  const obsolete=query.isError||(verified&&(!current||!!detail&&detail.summary.status!==current.status));
   useEffect(()=>{
     if(!liveReady&&!busy){controller.current?.abort();setSelected(null);setDetail(null);setRevealing(false);setConfirmed(false);}
-    else if(!current||detail&&detail.summary.status!==current.status){controller.current?.abort();setDetail(null);setRevealing(false);setConfirmed(false);}
-  },[liveReady,busy,current,detail]);
+    else if(obsolete){controller.current?.abort();setDetail(null);setRevealing(false);setConfirmed(false);}
+  },[liveReady,busy,obsolete]);
   const reveal=async()=>{
     if(!current||busy||query.isFetching)return;
     clearDetail();const next=new AbortController();controller.current=next;setRevealing(true);
@@ -81,19 +84,32 @@ export function GrantHistory(){
         </Table.Tr>)}</Table.Tbody>
       </Table></Table.ScrollContainer>}
     </>}
-    {selected&&<Modal opened title={selected.revocable&&session.view?.read_only===false?'Confirm grant revocation':'Grant detail'} size="lg" closeButtonProps={{"aria-label":"Close revocation confirmation"}} onClose={()=>{if(!busy)selectGrant(null);}} closeOnEscape={!busy} closeOnClickOutside={!busy} withCloseButton={!busy}>
-      <Stack><Text>Reference: {selected.reference}</Text><Text>Decision: {selected.decision} · Scope: {selected.scope}</Text>
-        <Text>Expires: {timeLabel(selected.expires_at)}</Text>
-        {selected.revocable&&session.view?.read_only===false&&<Alert color="yellow" title="Revocation is not an undo">{selected.decision==='BLOCKED'?'This removes the recorded denial. Existing policy and other grants still apply.':'This removes the remaining authorization. It cannot stop or undo an operation already claimed or executed.'}</Alert>}
-        {!current&&!busy&&<Alert color="yellow" title="Grant no longer current">Refresh history and review the current grant.</Alert>}
-        {detailCurrent&&detail ? <><Button variant="default" onClick={clearDetail} disabled={busy}>Hide grant operation</Button>
-          {detail.available?<ReviewText text={detail}/>:<Alert color="yellow" title="Operation unavailable">This older grant has no authenticated operation display. Its reference identifies the exact grant.</Alert>}
-          {!detail.complete&&detail.summary.revocable&&session.view?.read_only===false&&<Checkbox checked={confirmed} onChange={event=>setConfirmed(event.currentTarget.checked)} label="I explicitly confirm this grant reference despite incomplete operation details"/>}
-        </>:<Button variant="default" loading={revealing} disabled={!current||busy||query.isFetching} onClick={()=>void reveal()}>Reveal grant operation</Button>}
-        {revealError&&<Alert color="yellow" title="Grant review unavailable">No operation could be verified. Refresh the history and review again.</Alert>}
-        <Group justify="space-between"><Button variant="default" disabled={busy} onClick={()=>selectGrant(null)}>Cancel</Button>
-          {selected.revocable&&session.view?.read_only===false&&<Button color="red" variant="light" loading={busy} disabled={!actionable} onClick={()=>void revoke()}>Revoke grant</Button>}</Group>
-      </Stack>
-    </Modal>}
+    {selected&&<GrantReviewDialog selected={selected} current={!!current} readOnly={session.view?.read_only!==false}
+      detail={detailCurrent?detail:null} busy={busy} confirmed={confirmed} revealing={revealing} revealError={revealError}
+      canReveal={!!current&&!busy&&!query.isFetching} actionable={!!actionable}
+      onClose={()=>selectGrant(null)} onHide={clearDetail} onConfirm={setConfirmed} onReveal={()=>void reveal()} onRevoke={()=>void revoke()}/> }
   </Stack></Paper>;
+}
+
+type GrantReviewDialogProps=Readonly<{
+ selected:GrantItem;current:boolean;readOnly:boolean;detail:GrantDetail|null;
+ busy:boolean;confirmed:boolean;revealing:boolean;revealError:boolean;canReveal:boolean;actionable:boolean;
+ onClose:()=>void;onHide:()=>void;onConfirm:(checked:boolean)=>void;onReveal:()=>void;onRevoke:()=>void;
+}>;
+function GrantReviewDialog({selected,current,readOnly,detail,busy,confirmed,revealing,revealError,canReveal,actionable,onClose,onHide,onConfirm,onReveal,onRevoke}:GrantReviewDialogProps){
+ const revocable=selected.revocable&&!readOnly;
+ return <Modal opened title={revocable?'Confirm grant revocation':'Grant detail'} size="lg" closeButtonProps={{"aria-label":"Close revocation confirmation"}} onClose={()=>{if(!busy)onClose();}} closeOnEscape={!busy} closeOnClickOutside={!busy} withCloseButton={!busy}>
+   <Stack><Text>Reference: {selected.reference}</Text><Text>Decision: {selected.decision} · Scope: {selected.scope}</Text>
+     <Text>Expires: {timeLabel(selected.expires_at)}</Text>
+     {revocable&&<Alert color="yellow" title="Revocation is not an undo">{selected.decision==='BLOCKED'?'This removes the recorded denial. Existing policy and other grants still apply.':'This removes the remaining authorization. It cannot stop or undo an operation already claimed or executed.'}</Alert>}
+     {!current&&!busy&&<Alert color="yellow" title="Grant no longer current">Refresh history and review the current grant.</Alert>}
+     {detail?<><Button variant="default" onClick={onHide} disabled={busy}>Hide grant operation</Button>
+       {detail.available?<ReviewText text={detail}/>:<Alert color="yellow" title="Operation unavailable">This older grant has no authenticated operation display. Its reference identifies the exact grant.</Alert>}
+       {!detail.complete&&detail.summary.revocable&&!readOnly&&<Checkbox checked={confirmed} onChange={event=>onConfirm(event.currentTarget.checked)} label="I explicitly confirm this grant reference despite incomplete operation details"/>}
+     </>:<Button variant="default" loading={revealing} disabled={!canReveal} onClick={onReveal}>Reveal grant operation</Button>}
+     {revealError&&<Alert color="yellow" title="Grant review unavailable">No operation could be verified. Refresh the history and review again.</Alert>}
+     <Group justify="space-between"><Button variant="default" disabled={busy} onClick={onClose}>Cancel</Button>
+       {revocable&&<Button color="red" variant="light" loading={busy} disabled={!actionable} onClick={onRevoke}>Revoke grant</Button>}</Group>
+   </Stack>
+ </Modal>;
 }

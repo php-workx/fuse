@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -379,5 +380,33 @@ func TestWebStatusContainsOnlyStaticIntegrationInventory(t *testing.T) {
 	}
 	if _, err = os.Stat(config.DBPath()); !os.IsNotExist(err) {
 		t.Fatalf("status created state: %v", err)
+	}
+}
+
+func TestStaticAssetsAreExplicitlyServedWithSafeCaching(t *testing.T) {
+	h := testWebHandler(t)
+	for name, asset := range h.files {
+		r := webRequest(h, "GET", "/"+name, "", "", nil)
+		if r.Code != 200 || r.Header().Get(contentTypeHeader) != asset.contentType || !bytes.Equal(r.Body.Bytes(), asset.data) {
+			t.Fatalf("asset %s invalid", name)
+		}
+		cache := r.Header().Get(cacheHeader)
+		if asset.immutable && !strings.Contains(cache, "immutable") {
+			t.Fatalf("asset %s not immutable", name)
+		}
+		if !asset.immutable && cache != "no-store" {
+			t.Fatalf("asset %s cache %s", name, cache)
+		}
+	}
+	if r := webRequest(h, "POST", "/", "", "", nil); r.Code != 405 {
+		t.Fatalf("static POST %d", r.Code)
+	}
+	if r := webRequest(h, "GET", "/?ignored=1", "", "", nil); r.Code != 404 {
+		t.Fatalf("static query %d", r.Code)
+	}
+	first := webRequest(h, "GET", "/", "", "", nil)
+	second := webRequest(h, "GET", "/index.html", "", "", nil)
+	if first.Header().Get("Content-Security-Policy") == second.Header().Get("Content-Security-Policy") {
+		t.Fatal("static nonce reused")
 	}
 }

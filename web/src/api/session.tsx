@@ -91,10 +91,14 @@ async function request(path: '/session/pair' | '/session' | '/session/logout' | 
   if (options?.code !== undefined) headers.set('Content-Type', 'application/json');
   const deadline = AbortSignal.timeout(6_000);
   const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const method=options?.code !== undefined || options?.logout ? 'POST' : 'GET';
+  // Fetch's no-referrer policy can serialize Origin as null on a non-CORS
+  // POST. Use CORS mode for fixed local POST routes, keeping strict server
+  // Origin checks, same-origin CSP, omitted credentials and no redirects.
   const response = await fetch(`/api/v1${path}`, {
-    method: options?.code !== undefined || options?.logout ? 'POST' : 'GET', headers, signal: requestSignal,
+    method, headers, signal: requestSignal,
     body: options?.code !== undefined ? JSON.stringify({ code: options.code }) : undefined,
-    credentials: 'omit', cache: 'no-store', mode: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
+    credentials: 'omit', cache: 'no-store', mode: method==='POST'?'cors':'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
   });
   if (!response.ok) {
     if (response.status === 401) throw new RequestFailure('unauthorized');
@@ -173,7 +177,7 @@ export function SessionProvider({ children, onClear }: Readonly<{ children: Reac
     const headers = new Headers({ Accept: stream ? 'text/event-stream' : 'application/json', Authorization: `Bearer ${bearer}` });
     const response = await fetch(`/api/v1${path}`, {
       method: reveal ? 'POST' : 'GET', headers, signal: stream ? signal : AbortSignal.any([signal, AbortSignal.timeout(6_000)]),
-      credentials: 'omit', cache: 'no-store', mode: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
+      credentials: 'omit', cache: 'no-store', mode: reveal?'cors':'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
     });
     if (response.status === 401) {
       if (token.current === bearer && !signal.aborted) clear();
@@ -201,7 +205,7 @@ export function SessionProvider({ children, onClear }: Readonly<{ children: Reac
       const response=await fetch(`/api/v1${path}`, {
         method:'POST', headers:new Headers({Accept:'application/json','Authorization':`Bearer ${bearer}`,'Content-Type':'application/json'}),
         body:JSON.stringify(body), signal:AbortSignal.any([signal,AbortSignal.timeout(6_000)]),
-        credentials:'omit', cache:'no-store', mode:'same-origin', redirect:'error', referrerPolicy:'no-referrer',
+        credentials:'omit', cache:'no-store', mode:'cors', redirect:'error', referrerPolicy:'no-referrer',
       });
       if(token.current!==bearer||signal.aborted)throw new MutationFailure('uncertain');
       if(response.status===401){clear();throw new MutationFailure('unauthorized');}
