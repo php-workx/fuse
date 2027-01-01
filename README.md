@@ -60,7 +60,7 @@ sudo apk add --allow-untrusted fuse.apk
 # Windows PowerShell
 irm https://raw.githubusercontent.com/php-workx/fuse/main/install.ps1 | iex
 
-# From source (requires Go 1.25.8+)
+# From source (requires Go 1.26+)
 go install github.com/php-workx/fuse/cmd/fuse@latest
 ```
 

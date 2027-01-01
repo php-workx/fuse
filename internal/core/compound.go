@@ -8,6 +8,31 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
+// mvdan/sh 3.15 accepts heredocs terminated by EOF or a backquote and its
+// printer supplies the missing closing word. Fuse requires the explicit
+// delimiter before trusting a parsed or reprinted command as complete.
+func parseCompleteBash(command string) (*syntax.File, error) {
+	prog, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err != nil || !strings.ContainsRune(command, '<') {
+		return prog, err
+	}
+	var unclosed *syntax.Redirect
+	syntax.Walk(prog, func(n syntax.Node) bool {
+		if unclosed != nil {
+			return false
+		}
+		if r, ok := n.(*syntax.Redirect); ok && (r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc) && !r.ClosePos.IsValid() {
+			unclosed = r
+			return false
+		}
+		return true
+	})
+	if unclosed != nil {
+		return nil, fmt.Errorf("unclosed here-document at %s", unclosed.Pos())
+	}
+	return prog, nil
+}
+
 // SplitCompoundCommand splits a display-normalized command string into
 // individual sub-commands by parsing it with a Bash-compatible shell parser and
 // walking the AST. It splits on ;, &&, ||, |, and newline-separated
@@ -29,8 +54,7 @@ func SplitCompoundCommand(displayNorm string) ([]string, error) {
 	}
 
 	// Bash (or unknown): use the full Bash parser.
-	parser := syntax.NewParser(syntax.Variant(syntax.LangBash))
-	prog, err := parser.Parse(strings.NewReader(displayNorm), "")
+	prog, err := parseCompleteBash(displayNorm)
 	if err != nil {
 		return nil, fmt.Errorf("shell parse error: %w", err)
 	}
@@ -178,7 +202,7 @@ func withoutNegation(stmt *syntax.Stmt) *syntax.Stmt {
 // (subshell, group, if/while/until/for/case, function, time, coproc) whose
 // statements SplitCompoundCommand also returns on their own.
 func isCompoundConstruct(cmd string) bool {
-	prog, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
+	prog, err := parseCompleteBash(cmd)
 	if err != nil || len(prog.Stmts) != 1 {
 		return false
 	}

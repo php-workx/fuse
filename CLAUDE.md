@@ -6,7 +6,7 @@ Fuse is a local firewall for AI agent commands. It classifies shell commands and
 
 ## Tech Stack
 
-- **Language:** Go 1.25
+- **Language:** Go 1.26
 - **Build:** `just` (not Make) — see `justfile` for all targets
 - **Platforms:** macOS (darwin/arm64, amd64), Linux (linux/amd64, arm64), Windows (windows/amd64, arm64).
     Windows is fully supported: PowerShell and CMD shell strategy, Console API approval prompts (CONIN$/CONOUT$), Job Object process management, and Windows-native security rules (PowerShell/CMD attack patterns, LOLBins, registry, persistence) are all merged. PowerShell/Batch script inspection is line-oriented (here-strings, splatting, `^` line-continuations are not reconstructed before matching). See `specs/done/windows-support-plan.md`.

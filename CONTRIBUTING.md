@@ -34,7 +34,7 @@ just dev
 
 ### Prerequisites
 
-- Go 1.26+ for development tools (runtime source builds retain Go 1.25.8+)
+- Go 1.26+ for runtime source builds and development tools
 - [just](https://github.com/casey/just) (command runner)
 - `just setup` installs the Go development tools at locked versions in
   `tools/go.mod` and `tools/go.sum`.

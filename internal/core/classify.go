@@ -1628,7 +1628,7 @@ func isSafeHeredocUsage(cmd string) bool {
 
 // A substitution exemption requires a single proven literal-data cat receiver.
 func isCatHeredocSubstitution(cmd string) bool {
-	prog, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
+	prog, err := parseCompleteBash(cmd)
 	if err != nil {
 		return false
 	}

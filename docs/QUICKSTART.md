@@ -4,7 +4,7 @@ Get fuse running in under a minute.
 
 ## Prerequisites
 
-- Go 1.25.8+ (for `go install`)
+- Go 1.26+ (for `go install`)
 - macOS, Linux, or Windows early-adopter testing
 
 ## Install
