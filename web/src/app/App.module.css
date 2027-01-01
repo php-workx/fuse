@@ -1,0 +1,97 @@
+.header, .navbar {
+  background: light-dark(#ffffff, #151b25);
+  border-color: light-dark(#dde2eb, #303a49);
+}
+
+.main {
+  background: light-dark(#f5f7fb, #10141b);
+  min-height: 100dvh;
+}
+
+.topbar {
+  height: 100%;
+  padding: 0 1.5rem;
+}
+
+.brand {
+  letter-spacing: -0.035em;
+  font-size: 1.25rem;
+}
+
+.brand span, .accent {
+  color: light-dark(#375bd6, #a4b8ff);
+}
+
+.sidebar {
+  height: 100%;
+}
+
+.sidebarBrand {
+  padding: 0.5rem 0.25rem 1rem;
+}
+
+.mark {
+  background: #738bff;
+  color: #101827;
+  font-weight: 800;
+  width: 2.45rem;
+  height: 2.45rem;
+  display: grid;
+  place-items: center;
+  font-size: 1.5rem;
+  border-radius: 0.65rem;
+}
+
+.navLabel {
+  letter-spacing: 0.08em;
+  padding: 0 0.75rem;
+}
+
+.links {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.link, .activeLink {
+  min-height: 2.65rem;
+  color: light-dark(#44526a, #a8b7c9);
+  font-weight: 550;
+  padding: 0.65rem 0.8rem;
+  border-radius: 0.45rem;
+  text-decoration: none;
+  display: flex;
+  gap: 0.85rem;
+  align-items: center;
+  border-left: 3px solid transparent;
+}
+
+.activeLink {
+  border-color: light-dark(#4263eb, #91a7ff);
+  color: light-dark(#284ab4, #e1e9ff);
+  background: light-dark(#e9eeff, #283753);
+}
+
+.link:hover, .activeLink:hover {
+  background: light-dark(#edf1f8, #263248);
+}
+
+.link:focus-visible, .activeLink:focus-visible {
+  outline: 2px solid light-dark(#4263eb, #a4b8ff);
+  outline-offset: 2px;
+}
+
+.index {
+  font: 0.75rem ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: light-dark(#61748f, #a4b8ff);
+}
+
+.connection {
+  margin-top: auto;
+  background: light-dark(#f5f7fb, #1c2633);
+}
+
+.content {
+  max-width: 90rem;
+  margin: 0 auto;
+}

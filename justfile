@@ -132,6 +132,15 @@ mod-tidy:
 test:
     go test -race -count=1 -coverprofile=coverage.out -covermode=atomic ./...
 
+# Frontend developer checks. Node is build-time only; Go builds embed
+# the committed, verifiably reproducible bundle without Node.
+web-build:
+    cd web && npm ci --ignore-scripts && npm run build
+
+web-check:
+    cd web && npm ci --ignore-scripts && npm run check
+
+
 # --- SonarQube ---
 
 # Run SonarQube: scan → terminal report → quality gate (fails if gate doesn't pass)

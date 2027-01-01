@@ -1,0 +1,33 @@
+# Fuse local console
+
+This is the build-time frontend for the existing Go binary, not a second
+server. The current internal increment implements navigation and the
+disconnected/read-only state. It has no connected data or approval actions
+until the corresponding API and local server milestones are implemented.
+
+Use Node and npm versions pinned in `.node-version` and `package.json`.
+
+```sh
+npm ci --ignore-scripts
+npm run check
+npm run build
+```
+
+Vite emits the tracked bundle in `../internal/webui/dist`. A separate
+temporary rebuild compares the file inventory and every byte, including
+the bundled third-party notices. Git marks the generated bundle as raw bytes
+to avoid normalizing upstream license text or minified code. When authored frontend sources change,
+regenerate and commit the bundle. Run `npm run check` before committing.
+Go-only builds do not run npm and compile against those exact files.
+The intentionally empty nested Go-module boundary keeps third-party Go
+files that npm dependencies may contain out of root-module package
+discovery; the generated assets remain in the root Go module.
+Release verification rebuilds the assets independently before packaging.
+
+The build has no runtime CDN assets, telemetry or external client service.
+The Go server and actual live data are subsequent internal milestones.
+The development Vite server, if used, is loopback-only by default and
+must not be deployed as the production console.
+
+See the [approved design](../docs/superpowers/specs/2027-01-01-web-console-design.md)
+and [implementation plan](../docs/superpowers/plans/2027-01-01-web-console-plan.md).
