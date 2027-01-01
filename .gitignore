@@ -32,3 +32,11 @@ firebase-debug.log
 
 # GoReleaser snapshot and release output
 dist/
+
+# Web console development artifacts; the reproducible embedded bundle is tracked.
+/web/node_modules/
+/web/coverage/
+/web/playwright-report/
+/web/test-results/
+!/internal/webui/dist/
+!/internal/webui/dist/**

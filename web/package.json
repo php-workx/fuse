@@ -1,0 +1,50 @@
+{
+  "name": "fuse-local-console",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.24.0",
+    "npm": "11.21.3"
+  },
+  "packageManager": "npm@11.21.3",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "build": "vite build",
+    "verify:bundle": "node scripts/verify-bundle.mjs",
+    "check": "npm run typecheck && npm run lint && npm run test:coverage && npm run verify:bundle"
+  },
+  "dependencies": {
+    "@mantine/charts": "9.9.3",
+    "@mantine/core": "9.9.3",
+    "@mantine/hooks": "9.9.3",
+    "@tanstack/react-query": "5.109.0",
+    "get-nonce": "1.0.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router-dom": "7.18.8",
+    "recharts": "3.11.3"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/jest-dom": "8.0.0",
+    "@testing-library/react": "16.3.3",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "@vitest/coverage-v8": "5.1.2",
+    "axe-core": "4.14.1",
+    "eslint": "10.17.0",
+    "jsdom": "31.3.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.79.0",
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
+  }
+}

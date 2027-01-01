@@ -10,6 +10,7 @@ on:
   pull_request:
     branches:
       - main
+      - "roadmap/**"
     types:
       - opened
       - synchronize
@@ -160,6 +161,46 @@ jobs:
       - name: Build (GOOS=windows)
         run: GOOS=windows GOARCH=amd64 just build-check
 
+  web-check:
+    name: Web Console Quality Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: web/.node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Verify pinned frontend bundle and tests
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          npm run check
+          npm audit --audit-level=high
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Run real local browser smoke and accessibility checks
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          python3 -m venv "$RUNNER_TEMP/fuse-web-venv"
+          "$RUNNER_TEMP/fuse-web-venv/bin/pip" install -r web/tests/requirements.txt
+          "$RUNNER_TEMP/fuse-web-venv/bin/python" -m playwright install --with-deps chromium firefox webkit
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/fuse-web-test" ./cmd/fuse
+          for engine in chromium firefox webkit; do
+            FUSE_WEB_BROWSER="$engine" FUSE_WEB_BINARY="$RUNNER_TEMP/fuse-web-test" "$RUNNER_TEMP/fuse-web-venv/bin/python" web/tests/browser_smoke.py
+            FUSE_WEB_BROWSER="$engine" FUSE_WEB_BINARY="$RUNNER_TEMP/fuse-web-test" "$RUNNER_TEMP/fuse-web-venv/bin/python" web/tests/approval_smoke.py
+          done
+
   build:
     name: Build
     runs-on: ubuntu-latest
@@ -168,6 +209,7 @@ jobs:
       - check
       - compat
       - windows-check
+      - web-check
     permissions:
       contents: read
     steps:
@@ -212,6 +254,7 @@ jobs:
     timeout-minutes: 25
     needs:
       - check
+      - web-check
     permissions:
       contents: read
     steps:

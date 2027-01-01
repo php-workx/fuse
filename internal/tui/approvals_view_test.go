@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -426,8 +427,8 @@ func TestApprovalsFilterInfo_FocusHistory(t *testing.T) {
 	m := NewApprovalsModel(nil, nil)
 	m.focus = focusHistory
 	got := m.FilterInfo()
-	if got != " [history]" {
-		t.Errorf("FilterInfo history: got %q, want %q", got, " [history]")
+	if got != " [history] x revoke · R repair invalid · X purge" {
+		t.Errorf("FilterInfo history: got %q", got)
 	}
 }
 
@@ -767,5 +768,122 @@ func TestApprovalsView_OnlyVerifiedShellRequestsBecomeRecommendations(t *testing
 		if event.Metadata != expected[event.Command] || event.UserResponse != "approved_via_tui (scope: once)" || event.Source != "tui" {
 			t.Fatalf("unexpected approval observation: %+v", event)
 		}
+	}
+}
+
+func TestApprovalsViewRejectsRevokeOnHistoricalGrants(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, grant := range []db.Approval{
+		{ID: "consumed", ConsumedAt: ptr("2027-01-01T11:00:00Z")},
+		{ID: "expired", ExpiresAt: ptr("2027-01-01T11:00:00Z")},
+		{ID: "legacy", SignatureVersion: 1},
+	} {
+		t.Run(grant.ID, func(t *testing.T) {
+			m := NewApprovalsModel(nil, nil)
+			m.clock = func() time.Time { return now }
+			m.focus = focusHistory
+			m.SetData([]db.Approval{grant})
+			m, cmd := m.Update(makeKeyMsg('x'))
+			if cmd != nil || m.confirming != "" || !strings.Contains(m.statusMsg, "current unconsumed") {
+				t.Fatalf("historical revoke offered: confirmation=%q status=%q", m.confirming, m.statusMsg)
+			}
+		})
+	}
+}
+
+func TestApprovalsViewRepairRequiresSeparateConfirmation(t *testing.T) {
+	m := NewApprovalsModel(nil, nil)
+	m.focus = focusHistory
+	m.SetData([]db.Approval{{ID: "invalid", SignatureVersion: 1}})
+	m, cmd := m.Update(makeKeyMsg('R'))
+	if cmd != nil || m.confirming != "repair" || !strings.Contains(m.renderConfirmation(), "Valid grants are refused") {
+		t.Fatalf("repair confirmation %+v %v", m.confirming, cmd != nil)
+	}
+	m, cmd = m.Update(makeKeyMsg('n'))
+	if cmd != nil || m.confirming != "" {
+		t.Fatal("repair cancel did not clear")
+	}
+	m, _ = m.Update(makeKeyMsg('R'))
+	m, cmd = m.Update(makeKeyMsg('y'))
+	if cmd == nil || m.confirming != "" {
+		t.Fatal("explicit confirmation did not produce local repair command")
+	}
+}
+
+func TestApprovalsViewExecutesConfirmedRecoveryAgainstSignedState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	database, err := db.OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	secret := make([]byte, 32)
+	manager, err := approve.NewManager(database, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := core.AuthorizationKeyV2(secret, false, "repair fixture")
+	if err := manager.CreateApproval(key, "APPROVAL", "forever", ""); err != nil {
+		t.Fatal(err)
+	}
+	model := func() ApprovalsModel {
+		t.Helper()
+		rows, err := database.ListApprovals(10)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("history %+v %v", rows, err)
+		}
+		m := NewApprovalsModel(database, secret)
+		m.focus = focusHistory
+		m.SetData(rows)
+		return m
+	}
+	confirm := func(m ApprovalsModel, key rune) ApprovalsModel {
+		t.Helper()
+		m, cmd := m.Update(makeKeyMsg(key))
+		if cmd != nil || m.confirming == "" {
+			t.Fatal("missing confirmation")
+		}
+		m, cmd = m.Update(makeKeyMsg('y'))
+		if cmd == nil {
+			t.Fatal("missing command")
+		}
+		m, _ = m.Update(cmd())
+		return m
+	}
+	if m := confirm(model(), 'R'); !strings.Contains(m.statusMsg, "valid") {
+		t.Fatalf("valid repair not refused: %s", m.statusMsg)
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec("UPDATE approvals SET hmac='damaged'"); err != nil {
+		t.Fatal(err)
+	}
+	if m := confirm(model(), 'x'); !strings.HasPrefix(m.statusMsg, errMsgPrefix) {
+		t.Fatalf("ordinary revoke not refused: %s", m.statusMsg)
+	}
+	if m := confirm(model(), 'R'); !strings.Contains(m.statusMsg, "Invalid grant removed") {
+		t.Fatalf("repair result: %s", m.statusMsg)
+	}
+	if rows, err := database.ListApprovals(10); err != nil || len(rows) != 0 {
+		t.Fatalf("repair retained grant %+v %v", rows, err)
+	}
+	if err := manager.CreateApproval(key, "APPROVAL", "forever", ""); err != nil {
+		t.Fatal(err)
+	}
+	if m := confirm(model(), 'x'); m.statusMsg != "Revoked" {
+		t.Fatalf("ordinary revoke: %s", m.statusMsg)
+	}
+	if rows, err := database.ListApprovals(10); err != nil || len(rows) != 0 {
+		t.Fatalf("revoke retained grant %+v %v", rows, err)
+	}
+	m := NewApprovalsModel(database, secret)
+	m.focus = focusHistory
+	m.SetData([]db.Approval{{ID: "consumed", ConsumedAt: ptr(time.Now().Format(db.TimestampMillisFormat))}})
+	m, cmd := m.Update(makeKeyMsg('R'))
+	if cmd != nil || m.confirming != "" || !strings.Contains(m.statusMsg, "Consumed history") {
+		t.Fatal("consumed grant offered repair")
 	}
 }

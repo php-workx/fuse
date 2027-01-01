@@ -53,7 +53,7 @@ func TestMalformedRecordedEvidenceDoesNotLeakIntoDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer database.Close()
-	if version, err := database.SchemaVersion(); err != nil || version != "9" {
+	if version, err := database.SchemaVersion(); err != nil || version != currentSchemaVersion() {
 		t.Fatalf("opened schema version=%q err=%v", version, err)
 	}
 	for _, row := range []struct{ command, codes string }{

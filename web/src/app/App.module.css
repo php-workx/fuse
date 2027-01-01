@@ -1,0 +1,133 @@
+:global(:root) {
+  --fuse-color-0: #ffffff;
+  --fuse-color-1: #dde2eb;
+  --fuse-color-2: #f5f7fb;
+  --fuse-color-3: #375bd6;
+  --fuse-color-4: #44526a;
+  --fuse-color-5: #4263eb;
+  --fuse-color-6: #284ab4;
+  --fuse-color-7: #e9eeff;
+  --fuse-color-8: #edf1f8;
+  --fuse-color-9: #4263eb;
+  --fuse-color-10: #52647e;
+  --fuse-color-11: #f5f7fb;
+}
+
+:global([data-mantine-color-scheme="dark"]) {
+  --fuse-color-0: #151b25;
+  --fuse-color-1: #303a49;
+  --fuse-color-2: #10141b;
+  --fuse-color-3: #a4b8ff;
+  --fuse-color-4: #a8b7c9;
+  --fuse-color-5: #91a7ff;
+  --fuse-color-6: #e1e9ff;
+  --fuse-color-7: #283753;
+  --fuse-color-8: #263248;
+  --fuse-color-9: #a4b8ff;
+  --fuse-color-10: #a4b8ff;
+  --fuse-color-11: #1c2633;
+}
+
+.header, .navbar {
+  background: var(--fuse-color-0);
+  border-color: var(--fuse-color-1);
+}
+
+.main {
+  background: var(--fuse-color-2);
+  min-height: 100dvh;
+}
+
+.topbar {
+  height: 100%;
+  padding: 0 1.5rem;
+}
+
+.brand {
+  letter-spacing: -0.035em;
+  font-size: 1.25rem;
+}
+
+.brand span, .accent {
+  color: var(--fuse-color-3);
+}
+
+.sidebar {
+  height: 100%;
+}
+
+.sidebarBrand {
+  padding: 0.5rem 0.25rem 1rem;
+}
+
+.mark {
+  background: #738bff;
+  color: #101827;
+  font-weight: 800;
+  width: 2.45rem;
+  height: 2.45rem;
+  display: grid;
+  place-items: center;
+  font-size: 1.5rem;
+  border-radius: 0.65rem;
+}
+
+.navLabel {
+  letter-spacing: 0.08em;
+  padding: 0 0.75rem;
+}
+
+.links {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.link, .activeLink {
+  min-height: 2.65rem;
+  color: var(--fuse-color-4);
+  font-weight: 550;
+  padding: 0.65rem 0.8rem;
+  border-radius: 0.45rem;
+  text-decoration: none;
+  display: flex;
+  gap: 0.85rem;
+  align-items: center;
+  border-left: 3px solid transparent;
+}
+
+.activeLink {
+  border-color: var(--fuse-color-5);
+  color: var(--fuse-color-6);
+  background: var(--fuse-color-7);
+}
+
+.link:hover, .activeLink:hover {
+  background: var(--fuse-color-8);
+}
+
+.link:focus-visible, .activeLink:focus-visible {
+  outline: 2px solid var(--fuse-color-9);
+  outline-offset: 2px;
+}
+
+.index {
+  font: 0.75rem ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--fuse-color-10);
+}
+
+.connection {
+  margin-top: auto;
+  background: var(--fuse-color-11);
+}
+
+.content {
+  min-width: 0;
+  max-width: 90rem;
+  margin: 0 auto;
+}
+
+@media (max-width: 35em) {
+  .topbar { padding: 0 0.6rem; }
+  .topbar :global(.mantine-Group-root) { gap: 0.25rem; }
+}
