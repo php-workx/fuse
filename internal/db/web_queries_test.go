@@ -358,6 +358,9 @@ func TestWebEventDetailMatchesListProjection(t *testing.T) {
 	for _, record := range []EventRecord{
 		{Command: "private fixture", Source: "hook", Agent: "claude", Decision: "APPROVAL", StructuralDecision: "CAUTION", Profile: "strict", Metadata: "dry-run", EventAnalysis: EventAnalysis{EffectiveDecision: "BLOCKED", AnalysisStatus: "incomplete", MinimumDecision: "APPROVAL", PolicyState: "primary", AnalysisReasonCodes: []string{"dynamic_target"}, AnalysisInputs: 1}},
 		{Command: "private legacy", Source: "tui", Agent: "manual", Decision: "APPROVAL", UserResponse: "approved_via_tui (scope: once)", Profile: "custom"},
+		{Command: "private web approval", Source: "web", Decision: "APPROVAL", UserResponse: "approved_via_web (scope: once)"},
+		{Command: "private web denial", Source: "web", Decision: "BLOCKED", UserResponse: "denied_via_web"},
+		{Command: "mismatched origin", Source: "web", Decision: "APPROVAL", UserResponse: "approved_via_tui (scope: once)"},
 		{Command: "private unsupported", Source: "unrecognized source", Agent: "unknown agent", Decision: "unknown outcome", StructuralDecision: "unknown structural", Profile: "legacy profile"},
 	} {
 		if err = writer.LogEvent(&record); err != nil {
@@ -371,7 +374,7 @@ func TestWebEventDetailMatchesListProjection(t *testing.T) {
 	defer reader.Close()
 	now := time.Now()
 	page, err := reader.Events(ctx, ReadEventQuery{Window: ReadWindow{From: now.Add(-time.Hour), Until: now.Add(time.Hour)}})
-	if err != nil || len(page.Events) != 3 {
+	if err != nil || len(page.Events) != 6 {
 		t.Fatalf("page: %+v %v", page, err)
 	}
 	for _, listed := range page.Events {

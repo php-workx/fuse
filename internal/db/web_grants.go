@@ -15,7 +15,12 @@ type ReadGrantRow struct {
 
 var ErrGrantNotCurrent = errors.New("grant changed, expired, consumed or no longer present")
 
-const grantProjection = `CAST(substr(CAST(id AS BLOB),1,128) AS TEXT),
+// Exact lookups use the ID index; only the selected bounded page is projected.
+const readGrantSQL = `WITH selected(position) AS (
+ SELECT rowid FROM approvals WHERE id=? AND ?<>''
+ UNION ALL
+ SELECT rowid FROM (SELECT rowid FROM approvals WHERE ?='' ORDER BY created_at DESC,id LIMIT ?)
+ ) SELECT CAST(substr(CAST(id AS BLOB),1,128) AS TEXT),
  CAST(substr(CAST(decision_key AS BLOB),1,128) AS TEXT),
  CAST(substr(CAST(decision AS BLOB),1,16) AS TEXT),
  CAST(substr(CAST(scope AS BLOB),1,16) AS TEXT),
@@ -29,7 +34,8 @@ const grantProjection = `CAST(substr(CAST(id AS BLOB),1,128) AS TEXT),
  length(CAST(decision AS BLOB))>16 OR length(CAST(scope AS BLOB))>16 OR
  length(CAST(COALESCE(session_id,'') AS BLOB))>1024 OR length(CAST(hmac AS BLOB))>128 OR
  length(CAST(created_at AS BLOB))>32 OR length(CAST(COALESCE(consumed_at,'') AS BLOB))>32 OR
- length(CAST(COALESCE(expires_at,'') AS BLOB))>32 OR length(CAST(pending_id AS BLOB))>128)`
+ length(CAST(COALESCE(expires_at,'') AS BLOB))>32 OR length(CAST(pending_id AS BLOB))>128)
+ FROM approvals WHERE rowid IN (SELECT position FROM selected) ORDER BY created_at DESC,id`
 
 func scanGrant(row interface{ Scan(...any) error }) (ReadGrantRow, error) {
 	var item ReadGrantRow
@@ -46,7 +52,7 @@ func (d *ReadDB) GrantRows(ctx context.Context, limit int) ([]ReadGrantRow, erro
 	if limit < 1 || limit > 100 {
 		return nil, ErrReadQuery
 	}
-	rows, err := d.db.QueryContext(ctx, `SELECT `+grantProjection+` FROM approvals ORDER BY created_at DESC,id LIMIT ?`, limit)
+	rows, err := d.db.QueryContext(ctx, readGrantSQL, "", "", "", limit)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +69,10 @@ func (d *ReadDB) GrantRows(ctx context.Context, limit int) ([]ReadGrantRow, erro
 }
 
 func (d *ReadDB) GrantRow(ctx context.Context, id string) (ReadGrantRow, error) {
-	return scanGrant(d.db.QueryRowContext(ctx, `SELECT `+grantProjection+` FROM approvals WHERE id=?`, id))
+	if id == "" {
+		return ReadGrantRow{}, ErrReadQuery
+	}
+	return scanGrant(d.db.QueryRowContext(ctx, readGrantSQL, id, id, id, 1))
 }
 
 func equalGrantExpiry(a, b *string) bool {
@@ -84,7 +93,7 @@ func sameGrantSnapshot(expected, current Approval) bool {
 // immediate write transaction. An unsigned history snapshot may omit HMAC, but
 // every signed field must match and the current envelope must authenticate.
 func (d *DB) RevokeVerifiedGrant(ctx context.Context, expected Approval, verify func(Approval) error) error {
-	if verify == nil || expected.ConsumedAt != nil {
+	if verify == nil || expected.ConsumedAt != nil || expected.ID == "" {
 		return ErrGrantNotCurrent
 	}
 	tx, err := d.db.BeginTx(ctx, nil)
@@ -92,7 +101,7 @@ func (d *DB) RevokeVerifiedGrant(ctx context.Context, expected Approval, verify 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	item, err := scanGrant(tx.QueryRowContext(ctx, `SELECT `+grantProjection+` FROM approvals WHERE id=?`, expected.ID))
+	item, err := scanGrant(tx.QueryRowContext(ctx, readGrantSQL, expected.ID, expected.ID, expected.ID, 1))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrGrantNotCurrent
 	}
