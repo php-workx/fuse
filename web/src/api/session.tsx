@@ -1,0 +1,173 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+
+export const SESSION_KEY = 'fuse.console.session';
+const tokenFormat = /^[A-Za-z0-9_-]{43}$/;
+
+type SessionView = { read_only: true; server_time: string; expires_at: string; idle_expires_at: string };
+type LocalStatus = { database: string; secret: string; mode: string; profile: string; policy: string };
+type Phase = 'unpaired' | 'checking' | 'paired' | 'offline';
+type SessionState = { phase: Phase; view: SessionView | null; status: LocalStatus | null; error: string | null };
+type ConsoleSession = SessionState & { pair: (code: string) => Promise<void>; refresh: () => Promise<void>; logout: () => Promise<void> };
+const SessionContext = createContext<ConsoleSession | null>(null);
+
+class RequestFailure extends Error {
+  constructor(readonly kind: 'unauthorized' | 'rate' | 'unavailable') { super(kind); }
+}
+
+function object(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new RequestFailure('unavailable');
+  return value as Record<string, unknown>;
+}
+
+function sessionView(value: unknown): SessionView {
+  const data = object(value);
+  const { read_only, server_time, expires_at, idle_expires_at } = data;
+  if (read_only !== true || typeof server_time !== 'string' || typeof expires_at !== 'string' || typeof idle_expires_at !== 'string') {
+    throw new RequestFailure('unavailable');
+  }
+  const now = Date.parse(server_time), end = Date.parse(expires_at), idle = Date.parse(idle_expires_at);
+  if (!Number.isFinite(now) || !Number.isFinite(end) || !Number.isFinite(idle) || end <= now || idle <= now) throw new RequestFailure('unavailable');
+  return { read_only, server_time, expires_at, idle_expires_at };
+}
+
+function localStatus(value: unknown): LocalStatus {
+  const data = object(value);
+  const domains = {
+    database: ['missing', 'ready', 'incompatible', 'unavailable'], secret: ['unknown', 'available', 'unavailable'],
+    mode: ['enabled', 'disabled', 'dry_run', 'invalid'], profile: ['relaxed', 'balanced', 'strict', 'custom', 'unknown'],
+    policy: ['default', 'primary', 'last_known_good', 'invalid', 'unknown'],
+  } as const;
+  const read = (key: keyof typeof domains): string => {
+    const item = data[key];
+    if (typeof item !== 'string' || !(domains[key] as readonly string[]).includes(item)) throw new RequestFailure('unavailable');
+    return item;
+  };
+  return { database: read('database'), secret: read('secret'), mode: read('mode'), profile: read('profile'), policy: read('policy') };
+}
+
+function storedToken(): string | null {
+  try { const token = sessionStorage.getItem(SESSION_KEY); return token && tokenFormat.test(token) ? token : null; }
+  catch { return null; }
+}
+
+function saveToken(token: string | null): void {
+  try { if (token) sessionStorage.setItem(SESSION_KEY, token); else sessionStorage.removeItem(SESSION_KEY); }
+  catch { /* Memory-only pairing remains available when storage is blocked. */ }
+}
+
+async function request(path: '/session/pair' | '/session' | '/session/logout' | '/status', token: string | null,
+  signal?: AbortSignal, options?: { code?: string; active?: boolean; logout?: boolean }): Promise<unknown> {
+  const headers = new Headers({ Accept: 'application/json' });
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  if (options?.active) headers.set('X-Fuse-Activity', '1');
+  if (options?.code !== undefined) headers.set('Content-Type', 'application/json');
+  const deadline = AbortSignal.timeout(6_000);
+  const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const response = await fetch(`/api/v1${path}`, {
+    method: options?.code !== undefined || options?.logout ? 'POST' : 'GET', headers, signal: requestSignal,
+    body: options?.code !== undefined ? JSON.stringify({ code: options.code }) : undefined,
+    credentials: 'omit', cache: 'no-store', mode: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
+  });
+  if (!response.ok) throw new RequestFailure(response.status === 401 ? 'unauthorized' : response.status === 429 ? 'rate' : 'unavailable');
+  return response.json() as Promise<unknown>;
+}
+
+const initial = (phase: Phase = 'unpaired', error: string | null = null): SessionState => ({ phase, view: null, status: null, error });
+
+export function SessionProvider({ children, onClear }: { children: ReactNode; onClear?: () => void }) {
+  const [savedToken] = useState(storedToken);
+  const token = useRef(savedToken);
+  const leaseDeadline = useRef(0);
+  const controller = useRef<AbortController | null>(null);
+  const lastActivity = useRef(0);
+  const [state, setState] = useState<SessionState>(() => initial(token.current ? 'checking' : 'unpaired'));
+
+  const clear = useCallback((error: string | null = null) => {
+    controller.current?.abort(); token.current = null; leaseDeadline.current = 0; saveToken(null); onClear?.(); setState(initial('unpaired', error));
+  }, [onClear]);
+
+  const start = () => { controller.current?.abort(); const next = new AbortController(); controller.current = next; return next; };
+
+  const check = useCallback(async (bearer: string, active: boolean, loading: boolean) => {
+    const pending = start();
+    if (loading) setState(previous => ({ ...previous, phase: 'checking', status: null, error: null }));
+    try {
+      const view = sessionView(await request('/session', bearer, pending.signal, { active }));
+      leaseDeadline.current = Date.now() + Math.min(Date.parse(view.expires_at), Date.parse(view.idle_expires_at)) - Date.parse(view.server_time);
+      const status = localStatus(await request('/status', bearer, pending.signal));
+      if (!pending.signal.aborted) { if (active) lastActivity.current = Date.now(); saveToken(bearer); setState({ phase: 'paired', view, status, error: null }); }
+    } catch (error) {
+      if (pending.signal.aborted) return;
+      if (error instanceof RequestFailure && error.kind === 'unauthorized') clear();
+      else { saveToken(null); setState(previous => ({ ...previous, phase: 'offline', status: null, error: 'Local service unavailable. Reconnect to verify the session.' })); }
+    }
+  }, [clear]);
+
+  const pair = useCallback(async (code: string) => {
+    const pending = start();
+    setState(initial('checking'));
+    let verifiedView: SessionView | null = null;
+    try {
+      const value = object(await request('/session/pair', null, pending.signal, { code: code.trim() }));
+      const view = sessionView(value); verifiedView = view;
+      leaseDeadline.current = Date.now() + Math.min(Date.parse(view.expires_at), Date.parse(view.idle_expires_at)) - Date.parse(view.server_time);
+      if (typeof value.token !== 'string' || !tokenFormat.test(value.token)) throw new RequestFailure('unavailable');
+      if (pending.signal.aborted) return;
+      token.current = value.token; saveToken(value.token);
+      const status = localStatus(await request('/status', value.token, pending.signal));
+      if (!pending.signal.aborted) { lastActivity.current = Date.now(); setState({ phase: 'paired', view, status, error: null }); }
+    } catch (error) {
+      if (pending.signal.aborted) return;
+      if (token.current && !(error instanceof RequestFailure && error.kind === 'unauthorized')) {
+        saveToken(null); setState({ phase: 'offline', view: verifiedView, status: null, error: 'Pairing succeeded but local data is unavailable. Reconnect to verify.' });
+      } else {
+        clear(error instanceof RequestFailure && error.kind === 'rate' ? 'Too many attempts. Wait a minute, then request a fresh code.' : 'Pairing failed. Request a fresh code in the terminal.');
+      }
+    }
+  }, [clear]);
+
+  const refresh = useCallback(async () => { if (token.current) await check(token.current, true, true); else clear(); }, [check, clear]);
+
+  const logout = useCallback(async () => {
+    const bearer = token.current;
+    clear();
+    if (!bearer) return;
+    try { await request('/session/logout', bearer, undefined, { logout: true }); }
+    catch (error) {
+      if (!(error instanceof RequestFailure && error.kind === 'unauthorized') && !token.current) {
+        setState(initial('unpaired', 'Local session cleared. Server logout could not be confirmed.'));
+      }
+    }
+  }, [clear]);
+
+  useEffect(() => {
+    if (token.current) void check(token.current, false, true);
+    return () => controller.current?.abort();
+  }, [check]);
+
+  useEffect(() => {
+    if (!state.view && state.phase !== 'offline') return;
+    const remaining = leaseDeadline.current ? Math.max(0, leaseDeadline.current - Date.now()) : 15 * 60_000;
+    const timer = window.setTimeout(() => clear('Session expired. Request a fresh pairing code.'), remaining);
+    return () => window.clearTimeout(timer);
+  }, [state.view, state.phase, clear]);
+
+  useEffect(() => {
+    if (state.phase !== 'paired') return;
+    const interaction = (event: Event) => {
+      if (!event.isTrusted || !token.current || Date.now() - lastActivity.current < 30_000) return;
+      lastActivity.current = Date.now(); void check(token.current, true, false);
+    };
+    window.addEventListener('pointerdown', interaction); window.addEventListener('keydown', interaction);
+    return () => { window.removeEventListener('pointerdown', interaction); window.removeEventListener('keydown', interaction); };
+  }, [state.phase, check]);
+
+  return <SessionContext.Provider value={{ ...state, pair, refresh, logout }}>{children}</SessionContext.Provider>;
+}
+
+export function useSession(): ConsoleSession {
+  const value = useContext(SessionContext);
+  if (!value) throw new Error('Console session provider missing');
+  return value;
+}

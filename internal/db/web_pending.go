@@ -28,6 +28,11 @@ const pendingReadColumns = `rowid,
  length(CAST(COALESCE(cwd,'') AS BLOB))>8192 OR length(CAST(COALESCE(workspace_root,'') AS BLOB))>8192 OR length(CAST(created_at AS BLOB))>32 OR
  length(CAST(action_kind AS BLOB))>64 OR length(CAST(expires_at AS BLOB))>32 OR length(CAST(hmac AS BLOB))>128)`
 
+const (
+	readPendingPageSQL = `SELECT ` + pendingReadColumns + ` FROM pending_requests WHERE rowid>? ORDER BY rowid LIMIT ?`
+	readPendingIDSQL   = `SELECT ` + pendingReadColumns + ` FROM pending_requests WHERE id=?`
+)
+
 func (d *ReadDB) PendingRows(ctx context.Context, after int64, limit int) (ReadPendingPage, error) {
 	if after < 0 || limit < 0 || limit > 100 {
 		return ReadPendingPage{}, ErrReadQuery
@@ -35,7 +40,7 @@ func (d *ReadDB) PendingRows(ctx context.Context, after int64, limit int) (ReadP
 	if limit == 0 {
 		limit = 50
 	}
-	rows, err := d.db.QueryContext(ctx, `SELECT `+pendingReadColumns+` FROM pending_requests WHERE rowid>? ORDER BY rowid LIMIT ?`, after, limit+1)
+	rows, err := d.db.QueryContext(ctx, readPendingPageSQL, after, limit+1)
 	if err != nil {
 		return ReadPendingPage{}, err
 	}
@@ -60,7 +65,7 @@ func (d *ReadDB) PendingRow(ctx context.Context, id string) (ReadPendingRow, err
 	if len(id) != 36 {
 		return ReadPendingRow{}, ErrReadQuery
 	}
-	row := d.db.QueryRowContext(ctx, `SELECT `+pendingReadColumns+` FROM pending_requests WHERE id=?`, id)
+	row := d.db.QueryRowContext(ctx, readPendingIDSQL, id)
 	var result ReadPendingRow
 	err := scanPendingRead(row, &result)
 	return result, err

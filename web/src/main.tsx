@@ -5,6 +5,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { HashRouter } from 'react-router-dom';
 import { App } from './app/App';
+import { SessionProvider } from './api/session';
 
 const theme = createTheme({
   primaryColor: 'indigo',
@@ -12,15 +13,17 @@ const theme = createTheme({
   fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif',
 });
 const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+const getStyleNonce = () => document.querySelector<HTMLMetaElement>('meta[name="fuse-csp-nonce"]')?.content ?? '';
+const clearCache = () => queryClient.clear();
 const target = document.getElementById('root');
 if (!target) throw new Error('Fuse console root is missing');
 
 createRoot(target).render(
   <StrictMode>
-    <MantineProvider theme={theme} defaultColorScheme="dark">
+    <MantineProvider theme={theme} defaultColorScheme="dark" getStyleNonce={getStyleNonce}>
       <QueryClientProvider client={queryClient}>
         <HashRouter>
-          <App />
+          <SessionProvider onClear={clearCache}><App /></SessionProvider>
         </HashRouter>
       </QueryClientProvider>
     </MantineProvider>

@@ -38,7 +38,7 @@ func shouldSkipProfileMigrationNotice(cmd *cobra.Command) bool {
 		return true
 	}
 	switch cmd.Name() {
-	case "completion", "help", "version":
+	case "completion", "help", "version", "web":
 		return true
 	}
 	if parent := cmd.Parent(); parent != nil && parent.Name() == "completion" {

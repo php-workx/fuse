@@ -2,11 +2,13 @@ package db
 
 import "context"
 
+const readEventByID = `SELECT ` + readEventColumns + ` FROM events WHERE id=?`
+
 func (d *ReadDB) Event(ctx context.Context, id int64) (ReadEvent, error) {
 	if id <= 0 {
 		return ReadEvent{}, ErrReadQuery
 	}
-	return scanReadEvent(d.db.QueryRowContext(ctx, `SELECT `+readEventColumns+` FROM events WHERE id=?`, id))
+	return scanReadEvent(d.db.QueryRowContext(ctx, readEventByID, id))
 }
 
 // ReadEventText is only for explicit local reveal; never include it in list/export DTOs.

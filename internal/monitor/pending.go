@@ -22,6 +22,7 @@ type PendingQuery struct {
 // PendingSummary exposes metadata only; LocalID belongs to a server-side handle map.
 type PendingSummary struct {
 	localID    string
+	localTag   string
 	CreatedAt  string `json:"created_at"`
 	ExpiresAt  string `json:"expires_at"`
 	Source     string `json:"source"`
@@ -29,6 +30,9 @@ type PendingSummary struct {
 }
 
 func (p PendingSummary) LocalID() string { return p.localID }
+
+// LocalTag binds an opaque server-side handle to the exact verified signed row.
+func (p PendingSummary) LocalTag() string { return p.localTag }
 
 type PendingPage struct {
 	Items     []PendingSummary `json:"items"`
@@ -164,5 +168,5 @@ func reviewText(raw string) (string, bool) {
 }
 
 func pendingSummary(p db.PendingRequest) PendingSummary {
-	return PendingSummary{localID: p.ID, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, Source: p.Source, ActionKind: p.ActionKind}
+	return PendingSummary{localID: p.ID, localTag: p.HMAC, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, Source: p.Source, ActionKind: p.ActionKind}
 }

@@ -30,7 +30,10 @@ func EventsV2(events []db.EventRecord) EventsEnvelopeV2 {
 	envelope := EventsEnvelopeV2{SchemaVersion: 2, Events: make([]EventExportV2, 0, len(events))}
 	for i := range events {
 		e := &events[i]
-		envelope.Events = append(envelope.Events, projectEvent(e.EventAnalysis, e.ID, e.Timestamp, e.Decision, e.StructuralDecision, e.Source, e.Agent, e.Profile))
+		envelope.Events = append(envelope.Events, projectEvent(EventExportV2{
+			EventAnalysis: e.EventAnalysis, ID: e.ID, Timestamp: e.Timestamp, Decision: e.Decision,
+			StructuralDecision: e.StructuralDecision, Source: e.Source, Agent: e.Agent, Profile: e.Profile,
+		}))
 	}
 	return envelope
 }
@@ -39,18 +42,22 @@ func EventsV2FromRead(page db.ReadEventPage) EventsEnvelopeV2 {
 	envelope := EventsEnvelopeV2{SchemaVersion: 2, Events: make([]EventExportV2, 0, len(page.Events))}
 	for i := range page.Events {
 		e := &page.Events[i]
-		envelope.Events = append(envelope.Events, projectEvent(e.EventAnalysis, e.ID, e.Timestamp, e.Decision, e.StructuralDecision, e.Source, e.Agent, e.Profile))
+		envelope.Events = append(envelope.Events, projectEvent(EventExportV2{
+			EventAnalysis: e.EventAnalysis, ID: e.ID, Timestamp: e.Timestamp, Decision: e.Decision,
+			StructuralDecision: e.StructuralDecision, Source: e.Source, Agent: e.Agent, Profile: e.Profile,
+		}))
 	}
 	return envelope
 }
 
-func projectEvent(analysis db.EventAnalysis, id int64, timestamp, decision, structural, source, agent, profile string) EventExportV2 {
-	return EventExportV2{
-		EventAnalysis: analysis, ID: id, Timestamp: ExportTimestamp(timestamp),
-		Decision: ExportDecision(decision), StructuralDecision: ExportDecision(structural),
-		Source: ExportLabel(source, "hook", "run", "codex-shell", "mcp-proxy", "shell"), Agent: ExportLabel(agent, "claude", "codex", "manual"),
-		Profile: ExportLabel(profile, "relaxed", "balanced", "strict", "custom"),
-	}
+func projectEvent(e EventExportV2) EventExportV2 {
+	e.Timestamp = ExportTimestamp(e.Timestamp)
+	e.Decision = ExportDecision(e.Decision)
+	e.StructuralDecision = ExportDecision(e.StructuralDecision)
+	e.Source = ExportLabel(e.Source, "hook", "run", "codex-shell", "mcp-proxy", "shell")
+	e.Agent = ExportLabel(e.Agent, "claude", "codex", "manual")
+	e.Profile = ExportLabel(e.Profile, "relaxed", "balanced", "strict", "custom")
+	return e
 }
 
 func ExportLabel(value string, allowed ...string) string {

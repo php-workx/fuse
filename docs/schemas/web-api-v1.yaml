@@ -3,15 +3,60 @@ info:
   title: Fuse local console API
   version: 1.0.0-draft
   description: >-
-    Draft contract for the authenticated loopback console. The read service
-    is implemented before HTTP binding. Route enforcement, pairing, streams
-    and mutation endpoints are subsequent implementation gates; this is not
-    a claim that the current binary serves these routes.
+    Read-only development contract for the authenticated loopback console.
+    Pairing and bounded read routes are implemented; live streams and signed
+    approval mutation endpoints are subsequent implementation gates.
 servers:
   - url: /
 security:
   - bearer: []
 paths:
+  /api/v1/session/pair:
+    post:
+      security: []
+      description: Requires exact loopback Origin and one-time terminal code; no token in URL.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: {type: string, minLength: 43, maxLength: 43}
+      responses:
+        '200':
+          description: One-time bearer delivery, no-store
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Session'}
+                  - type: object
+                    required: [token]
+                    properties:
+                      token: {type: string, minLength: 43, maxLength: 43}
+  /api/v1/session:
+    get:
+      responses:
+        '200':
+          description: Current session, with no credential echo
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+  /api/v1/session/logout:
+    post:
+      responses:
+        '200':
+          description: Session revoked, no body parameters
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [logged_out]
+                properties:
+                  logged_out: {type: boolean, const: true}
   /api/v1/status:
     get:
       responses:
@@ -99,6 +144,25 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/PendingPage'}
+  /api/v1/pending/{handle}:
+    parameters:
+      - name: handle
+        in: path
+        required: true
+        schema: {type: string, maxLength: 128}
+    get:
+      responses:
+        '200':
+          description: Fresh verified pending metadata and allowed review scopes; no raw display text
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [summary, complete, scopes]
+                properties:
+                  summary: {$ref: '#/components/schemas/PendingSummary'}
+                  complete: {type: boolean}
+                  scopes: {type: array, items: {type: string, enum: [once, command, session, forever]}}
   /api/v1/pending/{handle}/reveal:
     parameters:
       - name: handle
@@ -154,6 +218,14 @@ components:
       in: query
       schema: {type: integer, minimum: 1, maximum: 100, default: 50}
   schemas:
+    Session:
+      type: object
+      required: [read_only, expires_at, idle_expires_at, server_time]
+      properties:
+        read_only: {type: boolean, const: true}
+        expires_at: {type: string, format: date-time}
+        idle_expires_at: {type: string, format: date-time}
+        server_time: {type: string, format: date-time}
     Decision: {type: string, enum: [SAFE, CAUTION, APPROVAL, BLOCKED, unknown]}
     Source: {type: string, enum: [hook, run, codex-shell, mcp-proxy, shell, tui, unknown]}
     Agent: {type: string, enum: [claude, codex, manual, unknown]}
