@@ -24,6 +24,23 @@ type ReadDB struct{ db *sql.DB }
 
 // OpenReadDB opens an existing database; it never creates or migrates state.
 func OpenReadDB(ctx context.Context, path string) (*ReadDB, error) {
+	database, err := openExistingSQLite(ctx, path, false)
+	if err != nil {
+		return nil, err
+	}
+	return &ReadDB{db: database}, nil
+}
+
+// OpenExistingWriter opens current private state for verified responses without initialization.
+func OpenExistingWriter(ctx context.Context, path string) (*DB, error) {
+	database, err := openExistingSQLite(ctx, path, true)
+	if err != nil {
+		return nil, err
+	}
+	return &DB{db: database}, nil
+}
+
+func openExistingSQLite(ctx context.Context, path string, writable bool) (*sql.DB, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -43,12 +60,19 @@ func OpenReadDB(ctx context.Context, path string) (*ReadDB, error) {
 		slash = "/" + slash
 	}
 	uri := url.URL{Scheme: "file", Path: slash, RawQuery: "mode=ro&_pragma=busy_timeout(250)&_pragma=query_only(1)"}
+	if writable {
+		uri.RawQuery = "mode=rw&_pragma=busy_timeout(250)&_pragma=foreign_keys(1)&_txlock=immediate"
+	}
 	database, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, err
 	}
 	database.SetMaxOpenConns(2)
 	database.SetMaxIdleConns(2)
+	if writable {
+		database.SetMaxOpenConns(1)
+		database.SetMaxIdleConns(1)
+	}
 	var version string
 	err = database.QueryRowContext(ctx, "SELECT value FROM schema_meta WHERE key='version'").Scan(&version)
 	if err != nil || version != currentSchemaVersion() {
@@ -61,7 +85,12 @@ func OpenReadDB(ctx context.Context, path string) (*ReadDB, error) {
 		}
 		return nil, ErrReadSchema
 	}
-	return &ReadDB{db: database}, nil
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(info, current) || !current.Mode().IsRegular() || (runtime.GOOS != "windows" && current.Mode().Perm()&0o077 != 0) {
+		_ = database.Close()
+		return nil, errors.New("monitor database changed during open")
+	}
+	return database, nil
 }
 
 func (d *ReadDB) Close() error { return d.db.Close() }
@@ -115,16 +144,20 @@ const (
 	readDecision  = `CASE WHEN decision IN ('SAFE','CAUTION','APPROVAL','BLOCKED') THEN decision ELSE 'unknown' END`
 	readEffective = `CASE WHEN effective_decision IN ('SAFE','CAUTION','APPROVAL','BLOCKED') THEN effective_decision
  WHEN decision IN ('SAFE','CAUTION','APPROVAL','BLOCKED') THEN decision ELSE 'unknown' END`
-	readSource     = `CASE WHEN source IN ('hook','run','codex-shell','mcp-proxy','shell','tui') THEN source ELSE 'unknown' END`
-	readAgent      = `CASE WHEN agent IN ('claude','codex','manual') THEN agent ELSE 'unknown' END`
-	readProfile    = `CASE WHEN profile IN ('relaxed','balanced','strict','custom') THEN profile ELSE 'unknown' END`
-	readStatus     = `CASE WHEN analysis_status IN ('complete','incomplete','unknown_simple') THEN analysis_status ELSE 'unknown' END`
-	readPolicy     = `CASE WHEN policy_state IN ('primary','default','last_known_good','invalid') THEN policy_state ELSE 'unknown' END`
-	readStructural = `CASE WHEN structural_decision IN ('SAFE','CAUTION','APPROVAL','BLOCKED') THEN structural_decision ELSE 'unknown' END`
-	readMode       = `CASE WHEN metadata='dry-run' THEN 'dry_run' ELSE 'unknown' END`
-	readResponse   = `CASE WHEN source='tui' AND user_response IN ('approved_via_tui (scope: once)',
- 'approved_via_tui (scope: command)','approved_via_tui (scope: session)','approved_via_tui (scope: forever)') THEN 'approved'
- WHEN source='tui' AND user_response='denied_via_tui' THEN 'denied' ELSE 'unknown' END`
+	readSource        = `CASE WHEN source IN ('hook','run','codex-shell','mcp-proxy','shell','tui','web') THEN source ELSE 'unknown' END`
+	readAgent         = `CASE WHEN agent IN ('claude','codex','manual') THEN agent ELSE 'unknown' END`
+	readProfile       = `CASE WHEN profile IN ('relaxed','balanced','strict','custom') THEN profile ELSE 'unknown' END`
+	readStatus        = `CASE WHEN analysis_status IN ('complete','incomplete','unknown_simple') THEN analysis_status ELSE 'unknown' END`
+	readPolicy        = `CASE WHEN policy_state IN ('primary','default','last_known_good','invalid') THEN policy_state ELSE 'unknown' END`
+	readStructural    = `CASE WHEN structural_decision IN ('SAFE','CAUTION','APPROVAL','BLOCKED') THEN structural_decision ELSE 'unknown' END`
+	readMode          = `CASE WHEN metadata='dry-run' THEN 'dry_run' ELSE 'unknown' END`
+	readHumanApproval = `((source='tui' AND user_response IN ('approved_via_tui (scope: once)',
+ 'approved_via_tui (scope: command)','approved_via_tui (scope: session)','approved_via_tui (scope: forever)'))
+ OR (source='web' AND user_response IN ('approved_via_web (scope: once)',
+ 'approved_via_web (scope: command)','approved_via_web (scope: session)','approved_via_web (scope: forever)')))`
+	readResponse = `CASE WHEN ` + readHumanApproval + ` THEN 'approved'
+ WHEN (source='tui' AND user_response='denied_via_tui') OR (source='web' AND user_response='denied_via_web') THEN 'denied'
+ ELSE 'unknown' END`
 	readEventColumns = `id, substr(timestamp,1,32), ` + readDecision + `, ` + readStructural + `, ` + readSource + `, ` + readAgent + `, ` +
 		readProfile + `, ` + readMode + `, ` + readResponse + `, ` + readEffective + `, COALESCE(substr(effective_decision,1,16),''), ` + readStatus +
 		`, COALESCE(substr(minimum_decision,1,16),''), COALESCE(substr(analysis_reason_codes,1,4096),'[]'), ` + readPolicy + `, analysis_subcommands, analysis_inputs`
@@ -149,7 +182,7 @@ func (q ReadEventQuery) query() (string, []any, int, error) {
 		value, expression string
 		allowed           []string
 	}{
-		{q.Source, readSource, []string{"hook", "run", "codex-shell", "mcp-proxy", "shell", "tui", "unknown"}},
+		{q.Source, readSource, []string{"hook", "run", "codex-shell", "mcp-proxy", "shell", "tui", "web", "unknown"}},
 		{q.Agent, readAgent, []string{"claude", "codex", "manual", "unknown"}},
 		{q.Decision, readEffective, []string{"SAFE", "CAUTION", "APPROVAL", "BLOCKED", "unknown"}},
 		{q.AnalysisStatus, readStatus, []string{"complete", "incomplete", "unknown_simple", "unknown"}},
@@ -239,7 +272,7 @@ type ReadSummary struct {
 var summaryLabels = [][]string{
 	{"unknown", "SAFE", "CAUTION", "APPROVAL", "BLOCKED"},
 	{"unknown", "SAFE", "CAUTION", "APPROVAL", "BLOCKED"},
-	{"unknown", "hook", "run", "codex-shell", "mcp-proxy", "shell", "tui"},
+	{"unknown", "hook", "run", "codex-shell", "mcp-proxy", "shell", "tui", "web"},
 	{"unknown", "claude", "codex", "manual"},
 	{"unknown", "complete", "incomplete", "unknown_simple"},
 	{"unknown", "primary", "default", "last_known_good", "invalid"},
@@ -304,7 +337,7 @@ func readSummaryCore(ctx context.Context, tx *sql.Tx, from, until string) (ReadS
 		s.AnalysisBySourceAgent[pair+" / "+labels[4]] += count
 		if labels[1] == "APPROVAL" {
 			s.legacyApprovalsBySourceAgent[pair] += count
-			if labels[2] != "tui" {
+			if labels[2] != "tui" && labels[2] != "web" {
 				s.ApprovalRequired += count
 				s.ApprovalBySourceAgent[pair] += count
 			}

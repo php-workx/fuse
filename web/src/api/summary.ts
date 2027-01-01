@@ -1,5 +1,5 @@
 export const decisions = ['SAFE', 'CAUTION', 'APPROVAL', 'BLOCKED', 'unknown'] as const;
-export const sources = ['hook', 'run', 'codex-shell', 'mcp-proxy', 'shell', 'tui', 'unknown'] as const;
+export const sources = ['hook', 'run', 'codex-shell', 'mcp-proxy', 'shell', 'tui', 'web', 'unknown'] as const;
 export const agents = ['claude', 'codex', 'manual', 'unknown'] as const;
 export const analyses = ['complete', 'incomplete', 'unknown_simple', 'unknown'] as const;
 export const policies = ['primary', 'default', 'last_known_good', 'invalid', 'unknown'] as const;

@@ -1,9 +1,8 @@
 # Fuse local console
 
 This is the build-time frontend for the existing Go binary, not a second
-server. The current internal increment implements navigation and the
-disconnected/read-only state. It has no connected data or approval actions
-until the corresponding API and local server milestones are implemented.
+server. The console connects to the local Go server for live observations, signed
+approvals, and verified grant history; read-only mode disables mutations.
 
 Use Node and npm versions pinned in `.node-version` and `package.json`.
 
@@ -25,7 +24,6 @@ discovery; the generated assets remain in the root Go module.
 Release verification rebuilds the assets independently before packaging.
 
 The build has no runtime CDN assets, telemetry or external client service.
-The Go server and actual live data are subsequent internal milestones.
 The development Vite server, if used, is loopback-only by default and
 must not be deployed as the production console.
 
@@ -37,7 +35,8 @@ and [implementation plan](../docs/superpowers/plans/2027-01-01-web-console-plan.
 The CI web quality gate also runs a Chromium smoke against a compiled
 Fuse binary, with isolated synthetic configuration/state, real terminal
 pairing, read-only reveal and exports, WCAG axe audits, authentication,
-live pending requests, disconnection/reconnection, and clean shutdown.
+live pending requests, disconnection/reconnection, and clean shutdown. A second
+smoke exercises signed approval, denial, consumption, and explicit revocation.
 
 From the repository root, after building the committed frontend assets:
 
@@ -47,6 +46,7 @@ python3 -m venv /tmp/fuse-web-test-venv
 /tmp/fuse-web-test-venv/bin/python -m playwright install --with-deps chromium
 CGO_ENABLED=0 go build -o /tmp/fuse-web-test ./cmd/fuse
 FUSE_WEB_BINARY=/tmp/fuse-web-test /tmp/fuse-web-test-venv/bin/python web/tests/browser_smoke.py
+FUSE_WEB_BINARY=/tmp/fuse-web-test /tmp/fuse-web-test-venv/bin/python web/tests/approval_smoke.py
 ```
 
 Set `FUSE_CHROMIUM_PATH` only when testing an already-installed compatible

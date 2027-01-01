@@ -3,8 +3,8 @@ info:
   title: Fuse local console API
   version: 1.0.0-draft
   description: >-
-    Read-only development contract for the authenticated loopback console.
-    Pairing, bounded read routes and the authenticated invalidation stream are implemented; signed approval mutation endpoints are subsequent implementation gates.
+    Authenticated loopback console contract, including bounded reads and signed
+    response and revocation when the server is approval-enabled.
 servers:
   - url: /
 security:
@@ -184,6 +184,100 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/PendingReveal'}
+  /api/v1/pending/{handle}/response:
+    parameters:
+      - name: handle
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/OpaqueToken'}
+    post:
+      description: Requires exact Origin, explicit reveal revision and writable capability; deny is once only. No raw action text or authorization key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, decision, scope]
+              properties:
+                revision: {$ref: '#/components/schemas/OpaqueToken'}
+                decision: {type: string, enum: [approve, deny]}
+                scope: {$ref: '#/components/schemas/ApprovalScope'}
+      responses:
+        '200':
+          description: Durable signed response recorded, not proof of execution or consumption
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recorded, audited]
+                properties:
+                  recorded: {type: boolean, const: true}
+                  audited: {type: boolean}
+        '400': {description: Invalid request}
+        '401': {description: Session missing or expired}
+        '403': {description: Read-only or disallowed scope}
+        '404': {description: Handle unavailable}
+        '409': {description: Stale or resolved request}
+        '410': {description: Expired request}
+        '413': {description: Request too large}
+        '429': {description: Rate limited}
+        '503': {description: Local state unavailable or failed integrity verification}
+  /api/v1/grants:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Latest verified grant history, no raw command, HMAC, session ID or authorization key
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, database, secret, rejected_in_page]
+                properties:
+                  items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/GrantSummary'}}
+                  database: {type: string, enum: [missing, ready]}
+                  secret: {type: string, enum: [unknown, available, unavailable]}
+                  rejected_in_page: {type: integer, minimum: 0}
+  /api/v1/grants/{handle}/revoke:
+    parameters:
+      - name: handle
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/OpaqueToken'}
+    post:
+      description: Explicitly revoke a verified current unconsumed grant. Does not undo a claimed operation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, confirm]
+              properties:
+                revision: {$ref: '#/components/schemas/OpaqueToken'}
+                confirm: {type: string, const: revoke}
+      responses:
+        '200':
+          description: Grant revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revoked]
+                properties:
+                  revoked: {type: boolean, const: true}
+        '400': {description: Invalid request}
+        '401': {description: Session missing or expired}
+        '403': {description: Read-only}
+        '404': {description: Handle unavailable}
+        '409': {description: Stale, consumed, expired or resolved grant}
+        '413': {description: Request too large}
+        '429': {description: Rate limited}
+        '503': {description: Local state unavailable or failed integrity verification}
   /api/v1/exports/events:
     get:
       parameters:
@@ -230,12 +324,12 @@ components:
       type: object
       required: [read_only, expires_at, idle_expires_at, server_time]
       properties:
-        read_only: {type: boolean, const: true}
+        read_only: {type: boolean}
         expires_at: {type: string, format: date-time}
         idle_expires_at: {type: string, format: date-time}
         server_time: {type: string, format: date-time}
     Decision: {type: string, enum: [SAFE, CAUTION, APPROVAL, BLOCKED, unknown]}
-    Source: {type: string, enum: [hook, run, codex-shell, mcp-proxy, shell, tui, unknown]}
+    Source: {type: string, enum: [hook, run, codex-shell, mcp-proxy, shell, tui, web, unknown]}
     Agent: {type: string, enum: [claude, codex, manual, unknown]}
     EvidenceStatus: {type: string, enum: [complete, incomplete, unknown_simple, unknown]}
     Policy: {type: string, enum: [default, primary, last_known_good, invalid, unknown]}
@@ -390,4 +484,19 @@ components:
           required: [summary, scopes]
           properties:
             summary: {$ref: '#/components/schemas/PendingSummary'}
-            scopes: {type: array, uniqueItems: true, items: {type: string, enum: [once, command, session, forever]}}
+            scopes: {type: array, uniqueItems: true, items: {$ref: '#/components/schemas/ApprovalScope'}}
+            revision: {$ref: '#/components/schemas/OpaqueToken'}
+    OpaqueToken: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+    ApprovalScope: {type: string, enum: [once, command, session, forever]}
+    GrantSummary:
+      type: object
+      required: [handle, decision, scope, status, created_at, expires_at, revocable]
+      properties:
+        handle: {$ref: '#/components/schemas/OpaqueToken'}
+        revision: {$ref: '#/components/schemas/OpaqueToken'}
+        decision: {type: string, enum: [APPROVAL, BLOCKED]}
+        scope: {$ref: '#/components/schemas/ApprovalScope'}
+        status: {type: string, enum: [recorded, active, consumed, expired]}
+        created_at: {type: string, format: date-time}
+        expires_at: {type: [string, 'null'], format: date-time}
+        revocable: {type: boolean}

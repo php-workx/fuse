@@ -23,7 +23,7 @@
           "analysis_subcommands": {"type": "integer", "minimum": 0},
           "analysis_inputs": {"type": "integer", "minimum": 0},
           "profile": {"enum": ["relaxed", "balanced", "strict", "custom", "unknown"]},
-          "source": {"enum": ["hook", "run", "codex-shell", "mcp-proxy", "shell", "unknown"]},
+          "source": {"enum": ["hook", "run", "codex-shell", "mcp-proxy", "shell", "web", "unknown"]},
           "agent": {"enum": ["claude", "codex", "manual", "unknown"]}
         }
       }

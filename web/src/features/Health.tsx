@@ -108,6 +108,7 @@ export function SettingsView({openNotices}:Readonly<{openNotices:()=>void}>) {
       <Title order={2}>Privacy and access</Title>
       <Text size="sm">IPv4 loopback only. No account, telemetry, external assets or remote access. The temporary bearer stays in session storage or memory; revealed details are not stored. Only the appearance preference is persisted locally.</Text>
       <Text size="sm">Closing this console does not stop or weaken Fuse. The foreground server can be stopped with Ctrl-C in the terminal.</Text>
+      <Text size="sm">To prevent browser approval and revocation, restart in read-only mode:</Text>
       <Code block>fuse web --no-open --read-only</Code>
       <Text size="sm" c="dimmed">Policy, integration configuration and decision models remain managed outside this browser.</Text>
     </Stack></Paper>

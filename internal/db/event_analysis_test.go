@@ -179,6 +179,13 @@ func TestFrequentApprovalsRequiresRecordedUserApproval(t *testing.T) {
 	for _, record := range []EventRecord{
 		{Command: "synthetic granted", Decision: "APPROVAL", Source: "tui", UserResponse: "approved_via_tui (scope: once)", Metadata: "approval-action:shell"},
 		{Command: "synthetic granted", Decision: "APPROVAL", Source: "tui", UserResponse: "approved_via_tui (scope: session)", Metadata: "approval-action:shell"},
+		{Command: "synthetic granted", Decision: "APPROVAL", Source: "web", UserResponse: "approved_via_web (scope: once)", Metadata: "approval-action:shell"},
+		{Command: "synthetic granted", Decision: "APPROVAL", Source: "web", UserResponse: "approved_via_tui (scope: once)", Metadata: "approval-action:shell"},
+		{Command: "synthetic granted", Decision: "APPROVAL", Source: "tui", UserResponse: "approved_via_web (scope: once)", Metadata: "approval-action:shell"},
+		{Command: "synthetic granted", Decision: "APPROVAL", Source: "web", UserResponse: "approved_via_web (scope: once)", Metadata: "approval-action:mcp_tool"},
+		{Command: "synthetic granted", Decision: "APPROVAL", Source: "web", UserResponse: "approved_via_web (scope: once)", Metadata: "approval-action:native_file"},
+		{Command: "synthetic granted", Decision: "APPROVAL", Source: "web", UserResponse: "approved_via_web (scope: once)"},
+		{Command: "synthetic granted", Decision: "APPROVAL", Source: "web", UserResponse: "denied_via_web", Metadata: "approval-action:shell"},
 		{Command: "synthetic granted", Decision: "APPROVAL", Source: "hook"},
 		{Command: "synthetic granted", Decision: "APPROVAL", Source: "tui", UserResponse: "denied_via_tui"},
 		{Command: "synthetic granted", Decision: "APPROVAL", Source: "tui", UserResponse: "approved_via_tui (scope: once)"},
@@ -198,7 +205,7 @@ func TestFrequentApprovalsRequiresRecordedUserApproval(t *testing.T) {
 		}
 	}
 	recs, err := database.FrequentApprovals(2)
-	if err != nil || len(recs) != 1 || recs[0].Command != "synthetic granted" || recs[0].Count != 2 {
+	if err != nil || len(recs) != 1 || recs[0].Command != "synthetic granted" || recs[0].Count != 3 {
 		t.Fatalf("recommendations must count only actual recorded approvals: %+v, %v", recs, err)
 	}
 }

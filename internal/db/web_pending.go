@@ -26,9 +26,18 @@ const readPendingSQL = `WITH selected(position) AS (
  UNION ALL
  SELECT rowid FROM (SELECT rowid FROM pending_requests WHERE ?='' AND rowid>? ORDER BY rowid LIMIT ?)
  ) SELECT rowid,
- substr(id,1,128), substr(decision_key,1,128), substr(command,1,65536), substr(reason,1,8192), substr(source,1,64),
- substr(session_id,1,1024), substr(cwd,1,8192), substr(workspace_root,1,8192), substr(created_at,1,32),
- substr(action_kind,1,64), authorization_version, substr(expires_at,1,32), substr(hmac,1,128),
+ CAST(substr(CAST(id AS BLOB),1,128) AS TEXT),
+ CAST(substr(CAST(decision_key AS BLOB),1,128) AS TEXT),
+ CAST(substr(CAST(command AS BLOB),1,65536) AS TEXT),
+ CAST(substr(CAST(reason AS BLOB),1,8192) AS TEXT),
+ CAST(substr(CAST(source AS BLOB),1,64) AS TEXT),
+ CAST(substr(CAST(session_id AS BLOB),1,1024) AS TEXT),
+ CAST(substr(CAST(cwd AS BLOB),1,8192) AS TEXT),
+ CAST(substr(CAST(workspace_root AS BLOB),1,8192) AS TEXT),
+ CAST(substr(CAST(created_at AS BLOB),1,32) AS TEXT),
+ CAST(substr(CAST(action_kind AS BLOB),1,64) AS TEXT), authorization_version,
+ CAST(substr(CAST(expires_at AS BLOB),1,32) AS TEXT),
+ CAST(substr(CAST(hmac AS BLOB),1,128) AS TEXT),
  (length(CAST(id AS BLOB))>128 OR length(CAST(decision_key AS BLOB))>128 OR length(CAST(command AS BLOB))>65536 OR
  length(CAST(reason AS BLOB))>8192 OR length(CAST(source AS BLOB))>64 OR length(CAST(COALESCE(session_id,'') AS BLOB))>1024 OR
  length(CAST(COALESCE(cwd,'') AS BLOB))>8192 OR length(CAST(COALESCE(workspace_root,'') AS BLOB))>8192 OR length(CAST(created_at AS BLOB))>32 OR

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/php-workx/fuse/internal/approve"
+	"github.com/php-workx/fuse/internal/core"
 	"github.com/php-workx/fuse/internal/db"
 )
 
@@ -124,7 +126,10 @@ func (r *Reader) RevealPending(ctx context.Context, id string) (PendingDetail, e
 	if err != nil {
 		return PendingDetail{}, err
 	}
-	p := row.Request
+	return pendingDetail(row.Request, scopes), nil
+}
+
+func pendingDetail(p db.PendingRequest, scopes []string) PendingDetail {
 	result := PendingDetail{Summary: pendingSummary(p), Complete: true, Scopes: scopes}
 	for _, field := range []struct {
 		value string
@@ -137,7 +142,7 @@ func (r *Reader) RevealPending(ctx context.Context, id string) (PendingDetail, e
 	if !result.Complete {
 		result.Scopes = []string{}
 	}
-	return result, nil
+	return result
 }
 
 // Escape control/format characters visibly instead of silently removing them.
@@ -169,4 +174,46 @@ func reviewText(raw string) (string, bool) {
 
 func pendingSummary(p db.PendingRequest) PendingSummary {
 	return PendingSummary{localID: p.ID, localTag: p.HMAC, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, Source: p.Source, ActionKind: p.ActionKind}
+}
+
+// RespondPending re-reads the exact signed request before opening existing state
+// for the shared response authority. A redacted display can only be denied.
+func (r *Reader) RespondPending(ctx context.Context, id, tag string, decision core.Decision, scope string) (approve.ResponseReceipt, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	database, err := db.OpenReadDB(ctx, r.databasePath)
+	if err != nil {
+		return approve.ResponseReceipt{}, err
+	}
+	defer database.Close()
+	key, err := db.ReadExistingApprovalSecret(r.secretPath)
+	if err != nil {
+		return approve.ResponseReceipt{}, approve.ErrPendingIntegrity
+	}
+	defer clear(key)
+	row, err := database.PendingRow(ctx, id)
+	if err != nil {
+		return approve.ResponseReceipt{}, err
+	}
+	scopes, err := reviewScopes(key, &row)
+	if err != nil {
+		return approve.ResponseReceipt{}, err
+	}
+	if row.Request.HMAC != tag {
+		return approve.ResponseReceipt{}, db.ErrPendingNotCurrent
+	}
+	detail := pendingDetail(row.Request, scopes)
+	if decision == core.DecisionApproval && (!detail.Complete || !slices.Contains(detail.Scopes, scope)) {
+		return approve.ResponseReceipt{}, approve.ErrResponseInvalid
+	}
+	writer, err := db.OpenExistingWriter(ctx, r.databasePath)
+	if err != nil {
+		return approve.ResponseReceipt{}, err
+	}
+	defer writer.Close()
+	manager, err := approve.NewManager(writer, key)
+	if err != nil {
+		return approve.ResponseReceipt{}, err
+	}
+	return manager.RespondPending(ctx, row.Request, decision, scope, approve.ResponseWeb, "")
 }

@@ -5,12 +5,21 @@ import { decodeInventory, type IntegrationInventory } from './inventory';
 export const SESSION_KEY = 'fuse.console.session';
 const tokenFormat = /^[A-Za-z0-9_-]{43}$/;
 
-type SessionView = { read_only: true; server_time: string; expires_at: string; idle_expires_at: string };
+type SessionView = { read_only: boolean; server_time: string; expires_at: string; idle_expires_at: string };
 export type LocalStatus = { database: string; secret: string; mode: string; profile: string; policy: string; integrations: IntegrationInventory };
 type Phase = 'unpaired' | 'checking' | 'paired' | 'offline';
 type SessionState = { phase: Phase; view: SessionView | null; status: LocalStatus | null; error: string | null };
-export type ReadPath = '/status' | '/pending' | '/summary' | '/events' | '/exports/events' | '/exports/stats';
-type ConsoleSession = SessionState & { detail: (kind: 'events' | 'pending', id: number | string, reveal: boolean, signal: AbortSignal) => Promise<unknown>; read: (path: ReadPath, params: URLSearchParams, signal: AbortSignal) => Promise<unknown>; openStream: (signal: AbortSignal) => Promise<Response>; pair: (code: string) => Promise<void>; refresh: () => Promise<void>; logout: () => Promise<void> };
+export type ReadPath = '/status' | '/pending' | '/grants' | '/summary' | '/events' | '/exports/events' | '/exports/stats';
+export type ApprovalScope = 'once' | 'command' | 'session' | 'forever';
+export type ApprovalDecision = 'approve' | 'deny';
+export type ResponseReceipt = { recorded: true; audited: boolean };
+export class MutationFailure extends Error {
+  constructor(readonly kind: 'stale' | 'forbidden' | 'unauthorized' | 'invalid' | 'uncertain') { super(kind); }
+}
+type ConsoleSession = SessionState & {
+  serverNow: () => number;
+  respond: (handle:string, revision:string, decision:ApprovalDecision, scope:ApprovalScope, signal:AbortSignal) => Promise<ResponseReceipt>;
+  revoke: (handle:string, revision:string, signal:AbortSignal) => Promise<void>; detail: (kind: 'events' | 'pending', id: number | string, reveal: boolean, signal: AbortSignal) => Promise<unknown>; read: (path: ReadPath, params: URLSearchParams, signal: AbortSignal) => Promise<unknown>; openStream: (signal: AbortSignal) => Promise<Response>; pair: (code: string) => Promise<void>; refresh: () => Promise<void>; logout: () => Promise<void> };
 const SessionContext = createContext<ConsoleSession | null>(null);
 
 class RequestFailure extends Error {
@@ -25,7 +34,7 @@ function object(value: unknown): Record<string, unknown> {
 function sessionView(value: unknown): SessionView {
   const data = object(value);
   const { read_only, server_time, expires_at, idle_expires_at } = data;
-  if (read_only !== true || typeof server_time !== 'string' || typeof expires_at !== 'string' || typeof idle_expires_at !== 'string') {
+  if (typeof read_only !== 'boolean' || typeof server_time !== 'string' || typeof expires_at !== 'string' || typeof idle_expires_at !== 'string') {
     throw new RequestFailure('unavailable');
   }
   const now = Date.parse(server_time), end = Date.parse(expires_at), idle = Date.parse(idle_expires_at);
@@ -101,12 +110,14 @@ export function SessionProvider({ children, onClear }: Readonly<{ children: Reac
   const [savedToken] = useState(storedToken);
   const token = useRef(savedToken);
   const leaseDeadline = useRef(0);
+  const serverClock=useRef<{time:number;monotonic:number}|null>(null);
+  const serverNow=useCallback(()=>serverClock.current ? serverClock.current.time+performance.now()-serverClock.current.monotonic : Number.NaN,[]);
   const controller = useRef<AbortController | null>(null);
   const lastActivity = useRef(0);
   const [state, setState] = useState<SessionState>(() => initial(token.current ? 'checking' : 'unpaired'));
 
   const clear = useCallback((error: string | null = null) => {
-    controller.current?.abort(); token.current = null; leaseDeadline.current = 0; saveToken(null); onClear?.(); setState(initial('unpaired', error));
+    controller.current?.abort(); token.current = null; leaseDeadline.current = 0; serverClock.current=null; saveToken(null); onClear?.(); setState(initial('unpaired', error));
   }, [onClear]);
 
   const start = () => { controller.current?.abort(); const next = new AbortController(); controller.current = next; return next; };
@@ -116,6 +127,7 @@ export function SessionProvider({ children, onClear }: Readonly<{ children: Reac
     if (loading) setState(previous => ({ ...previous, phase: 'checking', status: null, error: null }));
     try {
       const view = sessionView(await request('/session', bearer, pending.signal, { active }));
+      serverClock.current={time:Date.parse(view.server_time),monotonic:performance.now()};
       leaseDeadline.current = Date.now() + Math.min(Date.parse(view.expires_at), Date.parse(view.idle_expires_at)) - Date.parse(view.server_time);
       const status = localStatus(await request('/status', bearer, pending.signal));
       if (!pending.signal.aborted) {
@@ -137,6 +149,7 @@ export function SessionProvider({ children, onClear }: Readonly<{ children: Reac
     try {
       const value = object(await request('/session/pair', null, pending.signal, { code: code.trim() }));
       const view = sessionView(value); verifiedView = view;
+      serverClock.current={time:Date.parse(view.server_time),monotonic:performance.now()};
       leaseDeadline.current = Date.now() + Math.min(Date.parse(view.expires_at), Date.parse(view.idle_expires_at)) - Date.parse(view.server_time);
       const bearer = canonicalBearer(value.token);
       if (!bearer) throw new RequestFailure('unavailable');
@@ -180,6 +193,41 @@ export function SessionProvider({ children, onClear }: Readonly<{ children: Reac
     const response = await authorizedRead(`/${kind}/${id}${reveal ? '/reveal' : ''}`, signal, false, reveal);
     return response.json() as Promise<unknown>;
   }, [authorizedRead]);
+
+  const mutate = useCallback(async (path:string, body:Record<string,string>, signal:AbortSignal):Promise<unknown> => {
+    const bearer=token.current;
+    if (!bearer) throw new MutationFailure('unauthorized');
+    try {
+      const response=await fetch(`/api/v1${path}`, {
+        method:'POST', headers:new Headers({Accept:'application/json','Authorization':`Bearer ${bearer}`,'Content-Type':'application/json'}),
+        body:JSON.stringify(body), signal:AbortSignal.any([signal,AbortSignal.timeout(6_000)]),
+        credentials:'omit', cache:'no-store', mode:'same-origin', redirect:'error', referrerPolicy:'no-referrer',
+      });
+      if(token.current!==bearer||signal.aborted)throw new MutationFailure('uncertain');
+      if(response.status===401){clear();throw new MutationFailure('unauthorized');}
+      if([404,409,410].includes(response.status))throw new MutationFailure('stale');
+      if(response.status===403)throw new MutationFailure('forbidden');
+      if([400,405,413,429].includes(response.status))throw new MutationFailure('invalid');
+      if(!response.ok)throw new MutationFailure('uncertain');
+      return await response.json() as unknown;
+    } catch (error) {
+      if(error instanceof MutationFailure)throw error;
+      throw new MutationFailure('uncertain');
+    }
+  },[clear]);
+  const respond=useCallback(async (handle:string,revision:string,decision:ApprovalDecision,scope:ApprovalScope,signal:AbortSignal):Promise<ResponseReceipt>=>{
+    if(!canonicalBearer(handle)||!canonicalBearer(revision)||!['approve','deny'].includes(decision)||
+      !['once','command','session','forever'].includes(scope)||(decision==='deny'&&scope!=='once'))throw new MutationFailure('invalid');
+    const receipt=object(await mutate(`/pending/${handle}/response`,{revision,decision,scope},signal));
+    if(receipt.recorded!==true||typeof receipt.audited!=='boolean')throw new MutationFailure('uncertain');
+    return {recorded:true,audited:receipt.audited};
+  },[mutate]);
+  const revoke=useCallback(async(handle:string,revision:string,signal:AbortSignal)=>{
+    if(!canonicalBearer(handle)||!canonicalBearer(revision))throw new MutationFailure('invalid');
+    const receipt=object(await mutate(`/grants/${handle}/revoke`,{revision,confirm:'revoke'},signal));
+    if(receipt.revoked!==true)throw new MutationFailure('uncertain');
+  },[mutate]);
+
   const openStream = useCallback((signal: AbortSignal) => authorizedRead('/stream', signal, true), [authorizedRead]);
 
   const refresh = useCallback(async () => { if (token.current) await check(token.current, true, true); else clear(); }, [check, clear]);
@@ -227,7 +275,7 @@ export function SessionProvider({ children, onClear }: Readonly<{ children: Reac
     return () => { window.removeEventListener('pointerdown', interaction); window.removeEventListener('keydown', interaction); };
   }, [state.phase, check]);
 
-  const contextValue = useMemo(() => ({ ...state, pair, refresh, logout, read, openStream, detail }), [state, pair, refresh, logout, read, openStream, detail]);
+  const contextValue = useMemo(() => ({ ...state, pair, refresh, logout, read, openStream, detail, respond, revoke, serverNow }), [state, pair, refresh, logout, read, openStream, detail, respond, revoke, serverNow]);
   return <SessionContext.Provider value={contextValue}>{children}</SessionContext.Provider>
 }
 

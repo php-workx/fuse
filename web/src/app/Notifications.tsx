@@ -49,7 +49,7 @@ export function Notices({ connection, pendingCount, truncated, unread, markRead,
   const showDrawer = () => { markRead(); open(); };
   return <>
     <Button size="xs" variant="subtle" onClick={showDrawer} aria-label={`Notifications, ${unread} new`}>
-      Notifications {unread > 0 && <Badge ml={5} size="xs">{unread}</Badge>}
+      Notifications {unread > 0 && <Badge ml={5} size="xs" variant="light">{unread}</Badge>}
     </Button>
     <Drawer opened={opened} onClose={close} position="right" title="Notifications" size="sm" closeButtonProps={{"aria-label":"Close notifications"}}>
       <Stack gap="md">

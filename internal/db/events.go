@@ -502,15 +502,9 @@ func (d *DB) FrequentApprovals(minCount int) ([]PolicyRecommendation, error) {
 		SELECT command, COUNT(*) as cnt, decision, reason
 		FROM events
 		WHERE decision = 'APPROVAL'
-		  AND source = 'tui'
 		  AND metadata = ?
-		  AND user_response IN (
-		    'approved_via_tui (scope: once)',
-		    'approved_via_tui (scope: command)',
-		    'approved_via_tui (scope: session)',
-		    'approved_via_tui (scope: forever)'
-		  )
-		  AND trim(command, char(9,10,11,12,13,32)) <> ''
+   AND `+readHumanApproval+`
+  AND trim(command, char(9,10,11,12,13,32)) <> ''
 		GROUP BY command
 		HAVING cnt >= ?
 		ORDER BY cnt DESC

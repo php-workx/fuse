@@ -17,6 +17,12 @@ import (
 )
 
 func TestWebServerRealLoopbackLifecycle(t *testing.T) {
+	t.Run("read-only", func(t *testing.T) { testWebServerRealLoopbackLifecycle(t, true) })
+	t.Run("approval-enabled", func(t *testing.T) { testWebServerRealLoopbackLifecycle(t, false) })
+}
+
+func testWebServerRealLoopbackLifecycle(t *testing.T, readOnly bool) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	terminalIn, terminalWriter := io.Pipe()
@@ -29,7 +35,7 @@ func TestWebServerRealLoopbackLifecycle(t *testing.T) {
 	reader := monitor.NewReader(filepath.Join(dir, "absent.db"), filepath.Join(dir, "absent.key"))
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, Options{Port: 0, ReadOnly: true, NoOpen: true, Input: terminalIn, Output: serverWriter, Reader: reader})
+		done <- Run(ctx, Options{Port: 0, ReadOnly: readOnly, NoOpen: true, Input: terminalIn, Output: serverWriter, Reader: reader})
 		_ = serverWriter.Close()
 	}()
 	scanner := bufio.NewScanner(terminalOut)
@@ -70,11 +76,12 @@ func TestWebServerRealLoopbackLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	var result struct {
-		Token string `json:"token"`
+		Token    string `json:"token"`
+		ReadOnly bool   `json:"read_only"`
 	}
 	err = json.NewDecoder(response.Body).Decode(&result)
 	_ = response.Body.Close()
-	if err != nil || response.StatusCode != 200 || result.Token == "" {
+	if err != nil || response.StatusCode != 200 || result.Token == "" || result.ReadOnly != readOnly {
 		t.Fatal("real pairing failed")
 	}
 	req, err = http.NewRequestWithContext(ctx, "GET", url+"/api/v1/status", nil)
@@ -128,7 +135,7 @@ func TestWebRunRejectsInvalidOptionsAndPortConflict(t *testing.T) {
 	reader := monitor.NewReader(filepath.Join(dir, "absent.db"), filepath.Join(dir, "absent.key"))
 	var output bytes.Buffer
 	valid := Options{Port: 0, ReadOnly: true, NoOpen: true, Input: strings.NewReader(""), Output: &output, Reader: reader}
-	for _, change := range []func(*Options){func(o *Options) { o.ReadOnly = false }, func(o *Options) { o.Port = -1 }, func(o *Options) { o.Port = 65536 }, func(o *Options) { o.Reader = nil }, func(o *Options) { o.Output = nil }, func(o *Options) { o.Input = nil }} {
+	for _, change := range []func(*Options){func(o *Options) { o.Port = -1 }, func(o *Options) { o.Port = 65536 }, func(o *Options) { o.Reader = nil }, func(o *Options) { o.Output = nil }, func(o *Options) { o.Input = nil }} {
 		opts := valid
 		change(&opts)
 		if err := Run(ctx, opts); err == nil {

@@ -28,6 +28,7 @@ const (
 
 type Handler struct {
 	host, origin string
+	readOnly     bool
 	auth         *authStore
 	feed         *changeFeed
 	reader       *monitor.Reader
@@ -43,14 +44,14 @@ type staticAsset struct {
 }
 
 // NewHandler accepts an exact address resolved from the loopback listener.
-// The handler is read-only throughout Stage A.
+// It starts read-only; the foreground server explicitly enables authorized mutations.
 func NewHandler(host string, reader *monitor.Reader) (*Handler, error) {
 	origin, err := localOrigin(host)
 	if err != nil || reader == nil {
 		return nil, errors.New("invalid local console address or reader")
 	}
 	h := &Handler{
-		host: host, origin: origin, auth: newAuth(time.Now), reader: reader,
+		host: host, origin: origin, readOnly: true, auth: newAuth(time.Now), reader: reader,
 		files: map[string]staticAsset{}, concurrent: make(chan struct{}, 16),
 	}
 	assets := Assets()

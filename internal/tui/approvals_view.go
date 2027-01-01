@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -50,7 +51,7 @@ type ApprovalsModel struct {
 	scopeSelect        bool   // waiting for scope keypress after 'a'
 	resolvingPendingID string // scoped pending action awaiting refresh
 	confirming         string // "delete", "purge", or ""
-	confirmID          string
+	confirmGrant       db.Approval
 	statusMsg          string         // transient footer message
 	showDetail         bool           // detail panel open for history item
 	detailView         viewport.Model // scrollable detail panel
@@ -208,7 +209,7 @@ func (m ApprovalsModel) handleActionKey(k tea.Key) (ApprovalsModel, tea.Cmd) {
 	case key.Matches(k, keys.Delete):
 		if m.focus == focusHistory && len(m.approvals) > 0 {
 			m.confirming = "delete"
-			m.confirmID = m.approvals[m.historyIdx].ID
+			m.confirmGrant = m.approvals[m.historyIdx]
 			return m, nil
 		}
 	case key.Matches(k, keys.BulkPurge):
@@ -245,6 +246,9 @@ func (m *ApprovalsModel) handleActionResult(msg tea.Msg) {
 			m.statusMsg = errMsgPrefix + msg.err.Error()
 		} else {
 			m.statusMsg = "Approved (" + msg.scope + ")"
+			if msg.auditFailed {
+				m.statusMsg += " (audit unavailable)"
+			}
 		}
 	case denyResultMsg:
 		if msg.err != nil {
@@ -254,6 +258,9 @@ func (m *ApprovalsModel) handleActionResult(msg tea.Msg) {
 			m.statusMsg = errMsgPrefix + msg.err.Error()
 		} else {
 			m.statusMsg = "Denied"
+			if msg.auditFailed {
+				m.statusMsg += " (audit unavailable)"
+			}
 		}
 	case deleteResultMsg:
 		if msg.err != nil {
@@ -278,7 +285,7 @@ func (m ApprovalsModel) handleConfirm(k tea.Key) (ApprovalsModel, tea.Cmd) {
 		m.confirming = ""
 		switch action {
 		case "delete":
-			return m, m.deleteCmd(m.confirmID)
+			return m, m.deleteCmd(m.confirmGrant)
 		case "purge":
 			return m, m.purgeCmd()
 		default:
@@ -515,7 +522,7 @@ func (m ApprovalsModel) renderConfirmation() string {
 	b.WriteByte('\n')
 	switch m.confirming {
 	case "delete":
-		b.WriteString(styleError.Render(fmt.Sprintf("  Revoke approval %s? [y/n]", shorten(m.confirmID, 8))))
+		b.WriteString(styleError.Render(fmt.Sprintf("  Revoke approval %s? [y/n]", shorten(m.confirmGrant.ID, 8))))
 	case "purge":
 		b.WriteString(styleError.Render("  Purge all expired/consumed? [y/n]"))
 	default:
@@ -575,14 +582,16 @@ func (m ApprovalsModel) historyHeight() int {
 // Action commands — executed as tea.Cmd goroutines.
 
 type approveResultMsg struct {
-	pendingID string
-	scope     string
-	err       error
+	pendingID   string
+	scope       string
+	auditFailed bool
+	err         error
 }
 
 type denyResultMsg struct {
-	pendingID string
-	err       error
+	pendingID   string
+	auditFailed bool
+	err         error
 }
 
 type deleteResultMsg struct {
@@ -606,21 +615,8 @@ func (m ApprovalsModel) approveCmd(scope string) tea.Cmd {
 		if err != nil {
 			return approveResultMsg{pendingID: req.ID, err: err}
 		}
-		err = mgr.CreatePendingApproval(req, "APPROVAL", scope)
-		if err == nil {
-			_ = database.LogEvent(&db.EventRecord{
-				Command:            req.Command,
-				Decision:           "APPROVAL",
-				StructuralDecision: "APPROVAL",
-				Profile:            currentProfile(),
-				Reason:             req.Reason,
-				Source:             "tui",
-				SessionID:          req.SessionID,
-				Metadata:           db.ApprovalActionMetadata(req.ActionKind),
-				UserResponse:       "approved_via_tui (scope: " + scope + ")",
-			})
-		}
-		return approveResultMsg{pendingID: req.ID, scope: scope, err: err}
+		receipt, err := mgr.RespondPending(context.Background(), req, core.DecisionApproval, scope, approve.ResponseTUI, currentProfile())
+		return approveResultMsg{pendingID: req.ID, scope: scope, err: err, auditFailed: receipt.Recorded && !receipt.Audited}
 	}
 }
 
@@ -636,22 +632,8 @@ func (m ApprovalsModel) denyCmd() tea.Cmd {
 		if err != nil {
 			return denyResultMsg{pendingID: req.ID, err: err}
 		}
-		// Deny with "once" scope — blocks THIS request, not future ones.
-		err = mgr.CreatePendingApproval(req, "BLOCKED", "once")
-		if err == nil {
-			_ = database.LogEvent(&db.EventRecord{
-				Command:            req.Command,
-				Decision:           "BLOCKED",
-				StructuralDecision: "BLOCKED",
-				Profile:            currentProfile(),
-				Reason:             req.Reason,
-				Source:             "tui",
-				SessionID:          req.SessionID,
-				Metadata:           db.ApprovalActionMetadata(req.ActionKind),
-				UserResponse:       "denied_via_tui",
-			})
-		}
-		return denyResultMsg{pendingID: req.ID, err: err}
+		receipt, err := mgr.RespondPending(context.Background(), req, core.DecisionBlocked, "once", approve.ResponseTUI, currentProfile())
+		return denyResultMsg{pendingID: req.ID, err: err, auditFailed: receipt.Recorded && !receipt.Audited}
 	}
 }
 
@@ -666,10 +648,14 @@ func currentProfile() string {
 	return strings.TrimSpace(cfg.Profile)
 }
 
-func (m ApprovalsModel) deleteCmd(id string) tea.Cmd {
+func (m ApprovalsModel) deleteCmd(grant db.Approval) tea.Cmd {
 	database := m.database
 	return func() tea.Msg {
-		return deleteResultMsg{err: database.DeleteApproval(id)}
+		mgr, err := approve.NewManager(database, m.secret)
+		if err != nil {
+			return deleteResultMsg{err: err}
+		}
+		return deleteResultMsg{err: mgr.RevokeGrant(context.Background(), grant)}
 	}
 }
 

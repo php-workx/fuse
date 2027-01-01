@@ -103,11 +103,11 @@ func TestWebEventsCursorAndSummary(t *testing.T) {
 	if first.Events[0].Source != "unknown" || first.Events[0].Agent != "unknown" || first.Events[0].EffectiveDecision != "APPROVAL" {
 		t.Fatalf("legacy normalization: %+v", first.Events[0])
 	}
-	if _, err := writer.db.Exec(`INSERT INTO events(timestamp,decision,source,user_response) VALUES (?,'APPROVAL','tui','approved_via_tui (scope: once)'), (?,'BLOCKED','tui','denied_via_tui')`, at, at); err != nil {
+	if _, err := writer.db.Exec(`INSERT INTO events(timestamp,decision,source,user_response) VALUES (?,'APPROVAL','tui','approved_via_tui (scope: once)'), (?,'BLOCKED','tui','denied_via_tui'), (?,'APPROVAL','web','approved_via_web (scope: once)'), (?,'BLOCKED','web','denied_via_web'), (?,'APPROVAL','web','approved_via_tui (scope: once)')`, at, at, at, at, at); err != nil {
 		t.Fatal(err)
 	}
 	summary, err := reader.Summary(ctx, window)
-	if err != nil || summary.Total != 100004 || summary.ApprovalRequired != 50001 || summary.DryRun != 20000 || summary.BySource["unknown"] != 1 || summary.ObservedApprovals != 1 || summary.ObservedDenials != 1 || summary.ApprovalBySourceAgent["tui/unknown"] != 0 {
+	if err != nil || summary.Total != 100007 || summary.ApprovalRequired != 50001 || summary.DryRun != 20000 || summary.BySource["unknown"] != 1 || summary.ObservedApprovals != 2 || summary.ObservedDenials != 2 || summary.BySource["web"] != 3 || summary.ApprovalBySourceAgent["web/unknown"] != 0 || summary.ApprovalBySourceAgent["tui/unknown"] != 0 {
 		t.Fatalf("summary %+v %v", summary, err)
 	}
 	if _, err = reader.Events(ctx, ReadEventQuery{Window: window, Limit: 101}); !errors.Is(err, ErrReadQuery) {

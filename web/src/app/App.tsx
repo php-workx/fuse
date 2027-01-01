@@ -43,7 +43,7 @@ export function App() {
             <Text fw={700} className={styles.brand}>fuse<span>.</span></Text>
             <Text size="sm" c="dimmed" visibleFrom="sm">Local console</Text>
           </Group>
-          <Group gap="xs" wrap="nowrap"><Badge visibleFrom="xs" color="gray" variant="light" radius="sm">Read-only</Badge>
+          <Group gap="xs" wrap="nowrap"><Badge visibleFrom="xs" color="gray" variant="light" radius="sm">{session.view?.read_only===false?'Approval enabled':'Read-only'}</Badge>
             {session.phase === 'paired' && <><ConsoleNotices openRequest={noticeRequest}/><Button variant="subtle" size="xs" onClick={() => void session.logout()}>Log out</Button></>}
           </Group>
         </Group>
@@ -131,5 +131,5 @@ function SectionBody({ path,openNotices }: Readonly<{ path: string;openNotices:(
   if (path === '/integrations') return <IntegrationView/>;
   if (path === '/settings') return <SettingsView openNotices={openNotices}/>;
   if (path === '/statistics') return <SummaryView statistics/>;
-  return <Alert variant="light" color="gray" title="Read-only connection">The local service is connected. This detailed view is not yet available in the current preview.</Alert>;
+  return <Alert variant="light" color="gray" title="View unavailable">The local service is connected, but this view is unavailable.</Alert>;
 }

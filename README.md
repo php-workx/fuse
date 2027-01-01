@@ -238,12 +238,12 @@ fuse run --timeout 5m -- "terraform destroy prod"
 
 ```bash
 fuse monitor              # TUI dashboard with live events + approval
-fuse web --no-open        # Local read-only browser console (development preview)
+fuse web --no-open        # Local browser console with approvals and stats
 fuse events --limit 20    # recent events
 fuse stats                # decision/agent/workspace breakdown
 ```
 
-See [local web console](docs/WEB_CONSOLE.md) for private pairing and the current read-only preview limitations.
+See [local web console](docs/WEB_CONSOLE.md) for private pairing, signed approvals and read-only mode.
 
 </details>
 

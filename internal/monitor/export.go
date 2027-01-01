@@ -54,7 +54,7 @@ func projectEvent(e EventExportV2) EventExportV2 {
 	e.Timestamp = ExportTimestamp(e.Timestamp)
 	e.Decision = ExportDecision(e.Decision)
 	e.StructuralDecision = ExportDecision(e.StructuralDecision)
-	e.Source = ExportLabel(e.Source, "hook", "run", "codex-shell", "mcp-proxy", "shell")
+	e.Source = ExportLabel(e.Source, "hook", "run", "codex-shell", "mcp-proxy", "shell", "web")
 	e.Agent = ExportLabel(e.Agent, "claude", "codex", "manual")
 	e.Profile = ExportLabel(e.Profile, "relaxed", "balanced", "strict", "custom")
 	return e
@@ -109,7 +109,7 @@ func exportCounts(counts map[string]int, normalize func(string) string) map[stri
 }
 
 func exportSource(s string) string {
-	return ExportLabel(s, "hook", "run", "codex-shell", "mcp-proxy", "shell")
+	return ExportLabel(s, "hook", "run", "codex-shell", "mcp-proxy", "shell", "web")
 }
 func exportAgent(s string) string { return ExportLabel(s, "claude", "codex", "manual") }
 func exportStatus(s string) string {

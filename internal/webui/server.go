@@ -25,12 +25,12 @@ type Options struct {
 	Reader   *monitor.Reader
 }
 
-// Run serves the foreground, read-only console on an IPv4 loopback listener.
+// Run serves the foreground local console on an IPv4 loopback listener.
 func Run(ctx context.Context, opts Options) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if opts.Port < 0 || opts.Port > 65535 || !opts.ReadOnly || opts.Reader == nil || opts.Input == nil || opts.Output == nil {
-		return errors.New("invalid read-only console options")
+	if opts.Port < 0 || opts.Port > 65535 || opts.Reader == nil || opts.Input == nil || opts.Output == nil {
+		return errors.New("invalid local console options")
 	}
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", hostForPort(opts.Port))
 	if err != nil {
@@ -42,6 +42,7 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
+	handler.readOnly = opts.ReadOnly
 	defer handler.Close()
 	server := &http.Server{
 		Handler: handler, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second,

@@ -33,13 +33,16 @@ type session struct {
 	requests              int
 	handles               map[string]handleEntry
 	byLocalID             map[string]string
+	grantHandles          map[string]handleEntry
+	grantByLocal          map[string]string
 	cursors               map[string]int64
 }
 
 type handleEntry struct {
-	localID string
-	tag     string
-	expires time.Time
+	localID  string
+	tag      string
+	expires  time.Time
+	revision string
 }
 
 type authStore struct {
@@ -123,6 +126,7 @@ func (a *authStore) pair(code string) (string, error) {
 	a.sessions[key] = &session{
 		done: make(chan struct{}), created: now, lastActivity: now,
 		handles: map[string]handleEntry{}, byLocalID: map[string]string{}, cursors: map[string]int64{},
+		grantHandles: map[string]handleEntry{}, grantByLocal: map[string]string{},
 	}
 	return token, nil
 }

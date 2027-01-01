@@ -8,7 +8,7 @@ import { ActivityView } from './Activity';
 import { ApprovalsView } from './Approvals';
 import { SummaryView } from './Summary';
 
-const token='A'.repeat(43),handle='B'.repeat(43),epoch='C'.repeat(43);
+const token='A'.repeat(43),handle='B'.repeat(42)+'A',epoch='C'.repeat(43);
 const now='2027-01-01T12:00:00Z',from='2026-12-31T12:00:00Z';
 const view={read_only:true,server_time:now,expires_at:'2027-01-01T20:00:00Z',idle_expires_at:'2027-01-01T12:15:00Z'};
 const status={database:'ready',secret:'available',mode:'enabled',profile:'strict',policy:'primary'};
@@ -17,7 +17,7 @@ const pending={handle,created_at:now,expires_at:view.idle_expires_at,source:'hoo
 const json=(body:unknown,code=200)=>new Response(JSON.stringify(body),{status:code});
 const detail={command:'private inert fixture',reason:'local review',cwd:'/local',workspace:'',complete:true};
 function Protected({children}:Readonly<{children:React.ReactNode}>) { return useSession().phase==='paired'?children:null; }
-function mount(node:React.ReactNode,extra:(path:string,init?:RequestInit)=>Response|Promise<Response>|undefined) {
+function mount(node:React.ReactNode,extra:(path:string,init?:RequestInit)=>Response|Promise<Response>|undefined,writable=false) {
   sessionStorage.setItem(SESSION_KEY,token);
   let stream:ReadableStreamDefaultController<Uint8Array>;
   const send=(sequence:number,changed:string[])=>stream.enqueue(new TextEncoder().encode('data: '+JSON.stringify({epoch,sequence,changed,server_now:now})+'\n\n'));
@@ -26,11 +26,12 @@ function mount(node:React.ReactNode,extra:(path:string,init?:RequestInit)=>Respo
     calls.push(path);
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer '+token);
     expect(new Headers(init?.headers).has('X-Fuse-Activity')).toBe(false);
-    if(path==='/api/v1/session')return json(view);
+    if(path==='/api/v1/session')return json({...view,read_only:!writable});
     if(path==='/api/v1/status')return json(status);
     if(path==='/api/v1/stream')return new Response(new ReadableStream({start(c){stream=c;send(0,['refresh']);}}),{headers:{'Content-Type':'text/event-stream'}});
     const result=extra(path,init);if(result)return result;
     if(path==='/api/v1/pending?limit=100')return json({items:[pending],database:'ready',secret:'available',rejected_in_page:0});
+    if(path==='/api/v1/grants?limit=100')return json({items:[],database:'ready',secret:'available',rejected_in_page:0});
     throw new Error('unexpected path '+path);
   }));
   const client=new QueryClient({defaultOptions:{queries:{retry:false}}});
@@ -127,4 +128,98 @@ it('refreshes an initial summary invalidated while a read is outstanding',async(
   await screen.findByText('Total observations');
   expect(screen.getAllByText('2',{exact:true}).length).toBeGreaterThan(0);
   expect(screen.queryByText('1',{exact:true})).not.toBeInTheDocument();
+});
+
+it('requires explicit reveal, approves once by default, and reports only recorded response',async()=>{
+  let posts=0, items=[pending];
+  const revision='D'.repeat(42)+'A';
+  mount(<ApprovalsView/>,(path,init)=>{
+    if(path==='/api/v1/pending?limit=100')return json({items,database:'ready',secret:'available',rejected_in_page:0});
+    if(path==='/api/v1/pending/'+handle+'/reveal')return json({...detail,summary:{handle},revision,scopes:['once','command','forever']});
+    if(path==='/api/v1/pending/'+handle+'/response'){
+      posts++;
+      expect(JSON.parse(String(init?.body))).toEqual({revision,decision:'approve',scope:'once'});
+      items=[];
+      return json({recorded:true,audited:true});
+    }
+    if(path==='/api/v1/grants?limit=100')return json({items:[],database:'ready',secret:'available',rejected_in_page:0});
+  },true);
+  fireEvent.click(await screen.findByRole('button',{name:'Review request'}));
+  expect(screen.queryByText(detail.command)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button',{name:'Approve once'})).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button',{name:'Reveal operation'}));
+  expect(await screen.findByText(detail.command)).toBeVisible();
+  expect(screen.getByRole('radio',{name:'Once'})).toBeChecked();
+  fireEvent.click(screen.getByRole('button',{name:'Approve once'}));
+  expect(await screen.findByText('Response recorded')).toBeVisible();
+  expect(posts).toBe(1);
+  expect(screen.queryByText(detail.command)).not.toBeInTheDocument();
+});
+
+it('requires explicit grant revocation and does not offer revocation on consumed history',async()=>{
+  const revision='D'.repeat(42)+'A',grantHandle='E'.repeat(42)+'A',consumedHandle='F'.repeat(42)+'A';
+  const grant={handle:grantHandle,revision,decision:'APPROVAL',scope:'command',status:'active',created_at:now,expires_at:view.idle_expires_at,revocable:true};
+  const consumed={...grant,handle:consumedHandle,revision:undefined,status:'consumed',revocable:false};
+  let grants=[grant,consumed],requests=0;
+  mount(<ApprovalsView/>,(path,init)=>{
+    if(path==='/api/v1/grants?limit=100')return json({items:grants,database:'ready',secret:'available',rejected_in_page:0});
+    if(path==='/api/v1/grants/'+grantHandle+'/revoke'){
+      requests++;
+      expect(JSON.parse(String(init?.body))).toEqual({revision,confirm:'revoke'});
+      grants=[consumed];return json({revoked:true});
+    }
+  },true);
+  expect(await screen.findByText('Grant history')).toBeVisible();
+  expect(await screen.findByText('Consumed')).toBeVisible();
+  expect(await screen.findAllByRole('button',{name:'Review revocation'})).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button',{name:'Review revocation'}));
+  expect(requests).toBe(0);
+  fireEvent.click(screen.getByRole('button',{name:'Revoke grant'}));
+  expect(await screen.findByText('Grant revoked')).toBeVisible();
+  expect(requests).toBe(1);
+  await waitFor(()=>expect(screen.queryByRole('button',{name:'Review revocation'})).not.toBeInTheDocument());
+});
+
+it('requires explicit reusable-scope confirmation and never retries an uncertain response',async()=>{
+  let posts=0;
+  const revision='D'.repeat(42)+'A';
+  mount(<ApprovalsView/>,(path,init)=>{
+    if(path==='/api/v1/pending/'+handle+'/reveal')return json({...detail,summary:{handle},revision,scopes:['once','command','forever']});
+    if(path==='/api/v1/pending/'+handle+'/response'){
+      posts++;
+      expect(JSON.parse(String(init?.body))).toEqual({revision,decision:'approve',scope:'forever'});
+      throw new Error('connection lost after submission');
+    }
+  },true);
+  fireEvent.click(await screen.findByRole('button',{name:'Review request'}));
+  fireEvent.click(screen.getByRole('button',{name:'Reveal operation'}));
+  fireEvent.click(await screen.findByRole('radio',{name:'Forever'}));
+  expect(screen.getByRole('button',{name:'Approve forever'})).toBeDisabled();
+  expect(screen.queryByRole('radio',{name:'This session (24 hours)'})).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('checkbox',{name:'I explicitly confirm this reusable scope'}));
+  fireEvent.click(screen.getByRole('button',{name:'Approve forever'}));
+  expect(await screen.findByText('Response outcome unknown')).toBeVisible();
+  expect(posts).toBe(1);
+  expect(screen.queryByText(detail.command)).not.toBeInTheDocument();
+});
+
+it('does not approve an incomplete display and permits only explicit once denial',async()=>{
+  const revision='D'.repeat(42)+'A';
+  let posts=0;
+  mount(<ApprovalsView/>,(path,init)=>{
+    if(path==='/api/v1/pending/'+handle+'/reveal')return json({...detail,complete:false,summary:{handle},revision,scopes:[]});
+    if(path==='/api/v1/pending/'+handle+'/response'){
+      posts++;
+      expect(JSON.parse(String(init?.body))).toEqual({revision,decision:'deny',scope:'once'});
+      return json({recorded:true,audited:false});
+    }
+  },true);
+  fireEvent.click(await screen.findByRole('button',{name:'Review request'}));
+  fireEvent.click(screen.getByRole('button',{name:'Reveal operation'}));
+  expect(await screen.findByText('Approval disabled')).toBeVisible();
+  expect(screen.getByRole('button',{name:'Approve once'})).toBeDisabled();
+  fireEvent.click(screen.getByRole('button',{name:'Deny once'}));
+  expect(await screen.findByText('Response recorded')).toBeVisible();
+  expect(screen.getByText(/audit observation is unavailable/)).toBeVisible();
+  expect(posts).toBe(1);
 });

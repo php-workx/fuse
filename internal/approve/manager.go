@@ -330,19 +330,23 @@ func (m *Manager) storeTTYDecision(req ApprovalRequest, r approvalResult) (core.
 
 // CreateApproval stores a signed grant. A TTY once is never persisted.
 func (m *Manager) CreateApproval(decisionKey, decision, scope, sessionID string) error {
-	return m.createApproval(decisionKey, decision, scope, sessionID, nil)
+	return m.createApproval(context.Background(), decisionKey, decision, scope, sessionID, nil)
 }
 
 // CreatePendingApproval binds a one-time grant to precisely the selected
 // pending request. Duplicate responses cannot create further grants.
 func (m *Manager) CreatePendingApproval(req db.PendingRequest, decision, scope string) error {
+	return m.createPendingApproval(context.Background(), req, decision, scope)
+}
+
+func (m *Manager) createPendingApproval(ctx context.Context, req db.PendingRequest, decision, scope string) error {
 	if req.ID == "" || !verifyPending(m.secret, req) {
 		return fmt.Errorf("pending approval is stale or failed integrity verification; request again")
 	}
-	return m.createApproval(req.DecisionKey, decision, scope, req.SessionID, &req)
+	return m.createApproval(ctx, req.DecisionKey, decision, scope, req.SessionID, &req)
 }
 
-func (m *Manager) createApproval(decisionKey, decision, scope, sessionID string, req *db.PendingRequest) error {
+func (m *Manager) createApproval(ctx context.Context, decisionKey, decision, scope, sessionID string, req *db.PendingRequest) error {
 	a := db.Approval{
 		ID: uuid.NewString(), DecisionKey: decisionKey, Decision: decision, Scope: scope, SessionID: sessionID,
 		SignatureVersion: approvalSignatureVersion, CreatedAt: time.Now().UTC().Format(db.TimestampMillisFormat),
@@ -358,7 +362,7 @@ func (m *Manager) createApproval(decisionKey, decision, scope, sessionID string,
 		return err
 	}
 	a.HMAC = signRecord(m.secret, a)
-	return m.db.CreateApprovalRecord(a, req, m.verifyApproval)
+	return m.db.CreateApprovalRecordContext(ctx, a, req, m.verifyApproval)
 }
 
 func validateRecord(a db.Approval) error {

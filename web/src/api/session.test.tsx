@@ -1,3 +1,4 @@
+import React from "react";
 import { act,fireEvent,render,screen } from '@testing-library/react';
 import { afterEach,expect,it,vi } from 'vitest';
 import { SESSION_KEY,SessionProvider,useSession } from './session';
@@ -33,4 +34,32 @@ it('does not expire a renewed lease while the subsequent status read is still pe
   expect(screen.queryByText('Session expired. Request a fresh pairing code.')).not.toBeInTheDocument();
   await act(async()=>resolveStatus?.(json(status)));
   expect(screen.getByText('paired')).toBeVisible();
+});
+
+it('accepts a writable session and posts only the opaque revision and explicit decision',async()=>{
+  sessionStorage.setItem(SESSION_KEY,token);
+  const writable={...renewed,read_only:false};
+  const fetcher=vi.fn(async(path:string,options?:RequestInit)=>{
+    if(path==='/api/v1/session')return json(writable);
+    if(path==='/api/v1/status')return json(status);
+    if(path==='/api/v1/pending/'+token+'/response'){
+      expect(options?.method).toBe('POST');
+      expect(JSON.parse(String(options?.body))).toEqual({revision:token,decision:'approve',scope:'once'});
+      expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer '+token);
+      return json({recorded:true,audited:false});
+    }
+    throw new Error('unexpected path');
+  });
+  vi.stubGlobal('fetch',fetcher);
+  function WritableProbe(){
+    const session=useSession();
+    const [receipt,setReceipt]=React.useState('');
+    return <><div>{session.phase}</div><div>{String(session.view?.read_only)}</div><button onClick={()=>void session.respond(token,token,'approve','once',new AbortController().signal).then(value=>setReceipt(String(value.recorded)+'/'+String(value.audited)))}>Respond</button><div>{receipt}</div></>;
+  }
+  await act(async()=>{render(<SessionProvider><WritableProbe/></SessionProvider>);});
+  expect(screen.getByText('paired')).toBeVisible();
+  expect(screen.getByText('false')).toBeVisible();
+  await act(async()=>fireEvent.click(screen.getByRole('button',{name:'Respond'})));
+  expect(screen.getByText('true/false')).toBeVisible();
+  expect(fetcher.mock.calls.filter(([path])=>path.endsWith('/response'))).toHaveLength(1);
 });

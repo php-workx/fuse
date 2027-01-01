@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -26,10 +27,16 @@ type Approval struct {
 	ExpiresAt        *string
 }
 
+var ErrPendingNotCurrent = errors.New("pending request no longer current")
+
 // CreateApprovalRecord stores a signed envelope. For a pending decision, verify
 // the displayed request is still current and remove it in the same transaction.
 func (d *DB) CreateApprovalRecord(a Approval, pending *PendingRequest, verifiers ...func(Approval) error) error {
-	tx, err := d.db.Begin()
+	return d.CreateApprovalRecordContext(context.Background(), a, pending, verifiers...)
+}
+
+func (d *DB) CreateApprovalRecordContext(ctx context.Context, a Approval, pending *PendingRequest, verifiers ...func(Approval) error) error {
+	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin approval: %w", err)
 	}
@@ -38,10 +45,10 @@ func (d *DB) CreateApprovalRecord(a Approval, pending *PendingRequest, verifiers
 		if len(verifiers) != 1 || verifiers[0] == nil {
 			return fmt.Errorf("pending grant verifier required")
 		}
-		if _, verifyErr := readApprovalCandidates(context.Background(), tx, a.DecisionKey, verifiers[0]); verifyErr != nil {
+		if _, verifyErr := readApprovalCandidates(ctx, tx, a.DecisionKey, verifiers[0]); verifyErr != nil {
 			return verifyErr
 		}
-		result, deleteErr := tx.Exec(`
+		result, deleteErr := tx.ExecContext(ctx, `
  DELETE FROM pending_requests WHERE id = ? AND decision_key = ? AND session_id = ? AND command = ?
  AND source = ? AND cwd = ? AND workspace_root = ? AND reason = ? AND created_at = ?
  AND action_kind = ? AND authorization_version = ? AND expires_at = ? AND hmac = ? AND expires_at > ?
@@ -57,10 +64,10 @@ func (d *DB) CreateApprovalRecord(a Approval, pending *PendingRequest, verifiers
 			return rowsErr
 		}
 		if n != 1 {
-			return fmt.Errorf("pending request no longer current")
+			return ErrPendingNotCurrent
 		}
 	}
-	_, err = tx.Exec(`
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO approvals (id, decision_key, decision, scope, session_id, hmac, created_at, expires_at, signature_version, pending_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, a.ID, a.DecisionKey, a.Decision, a.Scope, a.SessionID, a.HMAC, a.CreatedAt, a.ExpiresAt, a.SignatureVersion, a.PendingID)

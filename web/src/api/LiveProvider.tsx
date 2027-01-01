@@ -6,8 +6,8 @@ import { FrameDecoder, nextInvalidation, type FeedFrame, type Category } from '.
 export type PendingItem = { handle: string; created_at: string; expires_at: string; source: string; action_kind: string };
 export type PendingPage = { items: PendingItem[]; database: string; secret: string; rejected_in_page: number; next_cursor?: string };
 type Connection = 'disconnected' | 'connecting' | 'live' | 'stale' | 'unavailable';
-type Projection = 'status' | 'pending' | 'events' | 'summary';
-const projections: readonly Projection[] = ['status','pending','events','summary'];
+type Projection = 'status' | 'pending' | 'events' | 'summary' | 'grants';
+const projections: readonly Projection[] = ['status','pending','events','summary','grants'];
 type LiveView = { connection: Connection; refreshing: ReadonlySet<Projection>; pending: PendingPage | undefined; status: LocalStatus | undefined; unread: number; markRead: () => void };
 const disconnected: LiveView = { connection: 'disconnected', refreshing: new Set(), pending: undefined, status: undefined, unread: 0, markRead: () => {} };
 const LiveContext = createContext<LiveView>(disconnected);
@@ -132,7 +132,7 @@ function ConnectedLive({ children }: Readonly<{ children: ReactNode }>) {
   const invalidate = useCallback((changed: Category[], reset: boolean) => {
     if (reset) resetBaseline.current = true;
     const affected = changed.includes('refresh') || changed.includes('unavailable') ?
-      projections : projections.filter(category => changed.includes(category));
+      projections : projections.filter(category => category==='grants'?changed.includes('pending')||changed.includes('events'):changed.includes(category));
     const epoch = generation.current;
     for (const category of affected) {
       const queryKey = ['console', category];

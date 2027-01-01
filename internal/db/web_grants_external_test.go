@@ -1,0 +1,103 @@
+package db_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/php-workx/fuse/internal/approve"
+	"github.com/php-workx/fuse/internal/core"
+	"github.com/php-workx/fuse/internal/db"
+)
+
+func TestVerifiedGrantReadAndRevokeExact(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.db")
+	writer, err := db.OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	key, err := db.EnsureSecret(filepath.Join(dir, "secret.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := approve.NewManager(writer, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := db.OpenReadDB(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if _, err := reader.GrantRows(ctx, 101); !errors.Is(err, db.ErrReadQuery) {
+		t.Fatalf("invalid limit %v", err)
+	}
+	create := func(name, scope string) db.Approval {
+		t.Helper()
+		decisionKey := core.AuthorizationKeyV2(key, false, name)
+		if err := manager.CreateApproval(decisionKey, "APPROVAL", scope, "private-session"); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := reader.GrantRows(ctx, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if row.Grant.DecisionKey == decisionKey && !row.Oversized {
+				return row.Grant
+			}
+		}
+		t.Fatal("missing grant")
+		return db.Approval{}
+	}
+	a := create("first", "command")
+	if got, err := reader.GrantRow(ctx, a.ID); err != nil || got.Grant.HMAC != a.HMAC || got.Grant.ExpiresAt == nil {
+		t.Fatalf("lookup %+v %v", got, err)
+	}
+	if _, err := reader.GrantRow(ctx, "missing"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing row %v", err)
+	}
+	if err := writer.RevokeVerifiedGrant(ctx, a, nil); !errors.Is(err, db.ErrGrantNotCurrent) {
+		t.Fatalf("missing verifier %v", err)
+	}
+	expected := a
+	expected.ExpiresAt = nil
+	if err := manager.RevokeGrant(ctx, expected); !errors.Is(err, db.ErrGrantNotCurrent) {
+		t.Fatalf("stale expiry %v", err)
+	}
+	if err := manager.RevokeGrant(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.RevokeGrant(ctx, a); !errors.Is(err, db.ErrGrantNotCurrent) {
+		t.Fatalf("missing grant revoke %v", err)
+	}
+	b := create("forever", "forever")
+	if b.ExpiresAt != nil {
+		t.Fatal("forever expiry")
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec("UPDATE approvals SET hmac='invalid' WHERE id=?", b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.RevokeGrant(ctx, b); !errors.Is(err, db.ErrGrantNotCurrent) {
+		t.Fatalf("changed signature %v", err)
+	}
+	// Simulate the TUI's unsigned snapshot: current signed columns are still
+	// authenticated, so omitting the HMAC never authorizes a tampered record.
+	b.HMAC = ""
+	if err := manager.RevokeGrant(ctx, b); err == nil {
+		t.Fatal("tampered grant deleted")
+	}
+	if _, err := reader.GrantRow(ctx, b.ID); err != nil {
+		t.Fatalf("tampered grant was removed: %v", err)
+	}
+}

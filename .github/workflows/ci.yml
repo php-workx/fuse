@@ -197,6 +197,7 @@ jobs:
           "$RUNNER_TEMP/fuse-web-venv/bin/python" -m playwright install --with-deps chromium
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/fuse-web-test" ./cmd/fuse
           FUSE_WEB_BINARY="$RUNNER_TEMP/fuse-web-test" "$RUNNER_TEMP/fuse-web-venv/bin/python" web/tests/browser_smoke.py
+          FUSE_WEB_BINARY="$RUNNER_TEMP/fuse-web-test" "$RUNNER_TEMP/fuse-web-venv/bin/python" web/tests/approval_smoke.py
 
   build:
     name: Build

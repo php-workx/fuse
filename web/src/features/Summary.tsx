@@ -22,9 +22,9 @@ export function DecisionMetrics({ summary }: Readonly<{ summary: Summary }>) {
   return <Stack>
     <SimpleGrid cols={{base:1,xs:2,lg:4}}>
       <Metric name="Total observations" value={format(summary.total)} note="Recorded policy events"/>
-      <Metric name="Approval required" value={format(summary.approval_required)} note="Non-TUI effective classifications" color="yellow"/>
-      <Metric name="Observed approvals" value={format(summary.observed_approvals)} note="Explicit observed TUI responses"/>
-      <Metric name="Observed denials" value={format(summary.observed_denials)} note="Explicit observed TUI responses"/>
+      <Metric name="Approval required" value={format(summary.approval_required)} note="Effective classifications, excluding human responses" color="yellow"/>
+      <Metric name="Observed approvals" value={format(summary.observed_approvals)} note="Explicit recorded TUI/web responses"/>
+      <Metric name="Observed denials" value={format(summary.observed_denials)} note="Explicit recorded TUI/web responses"/>
     </SimpleGrid>
     <SimpleGrid cols={{base:2,sm:3,lg:6}}>
       {decisions.map(decision => <Metric key={decision} name={label(decision)} value={format(summary.by_effective_decision[decision] ?? 0)} color={riskColors[decision]}/>)}

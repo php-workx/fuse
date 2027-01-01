@@ -1,15 +1,15 @@
-# Local web console (development preview)
+# Local web console
 
 The local console is an alternative to the existing `fuse monitor` TUI. It is
 embedded in the Fuse executable, so a packaged binary or Go-only source install
-needs no Node runtime. At this development checkpoint the server is read-only;
-web approval mutation endpoints are closed. Use the existing TUI to act on a
-pending request until signed web approvals are implemented and verified.
+needs no Node runtime. The console supports local signed responses and grant
+revocation through the same authority as the TUI. Use `--read-only` to disable
+all browser mutations.
 
 ## Start and pair
 
 ```sh
-fuse web --no-open --read-only
+fuse web --no-open
 ```
 
 Run this in a private interactive terminal on the same machine as Fuse. The
@@ -42,11 +42,12 @@ supported. Other devices (including a phone) cannot access this server directly.
   Fetch Metadata, forwarded/proxy headers, cross-origin preflight, and invalid
   paths are rejected. There are no cookies, CORS or unauthenticated data routes.
   The HTML shell and bundled, explicitly listed static assets contain no secrets.
-- The backend uses existing read-only SQLite access and a separate read-existing
-  secret verifier. It never creates or migrates a missing database, initializes an
-  approval signing key, writes policy, changes settings, or resolves an approval.
+- The backend opens existing read-only SQLite connections for observation and a
+  read-existing secret verifier. It never creates or migrates a missing database,
+  initializes an approval signing key, writes policy, or changes settings. Only an
+  explicit signed response or revocation opens existing writable state.
   A missing database is an honest setup state, not synthetic stats. SQLite may
-  use its usual local WAL coordination files; there are no logical DB writes.
+  use its usual local WAL coordination files; read-only mode makes no logical DB writes.
 - Events and statistics omit commands, identities, workspace paths and other
   sensitive text from default metadata and exports. Explicit local reveal is a
   separate authenticated POST and is never part of export or persistent browser
@@ -54,7 +55,7 @@ supported. Other devices (including a phone) cannot access this server directly.
   request and are tied to the exact signed row. The server re-verifies current
   state; a changed, expired or tampered row cannot be treated as the same request.
 - No UI claim of live harness protection follows merely from configured status.
-  The read API reports observation counts, separate recorded TUI responses and
+  The read API reports observation counts, separate recorded TUI/web responses and
   dry-run markers. Judge agreement is not an accuracy metric.
 
 ## Using the console
@@ -67,7 +68,15 @@ supported. Other devices (including a phone) cannot access this server directly.
   local operation reveal, and page/aggregate v2 JSON exports. No raw detail
   is exported. Closing the inspector discards its revealed text.
 - Approvals shows only integrity-verified pending rows and permits local
-  review. During this preview, respond in the TUI or native client.
+  review. Explicitly reveal the operation to enable signed response controls.
+  Approval defaults to once; command and session scopes expire after 24 hours,
+  and reusable/forever scopes require explicit confirmation where available.
+  Incomplete or redacted displays cannot be approved; denial is always once.
+  A response receipt means the signed response was recorded, not that the
+  operation ran. Reconnect and refresh after an uncertain result; never retry
+  automatically. Grant history shows the latest 100 verified records. Revocation
+  requires confirmation and only removes a current unconsumed grant; it cannot
+  undo an operation already claimed or executed. The TUI remains available.
 - Integrations reads bounded static Claude Code and Codex configuration with
   the same validators used by doctor. It reports configured hook categories,
   native or fallback mode and MCP proxy count, not raw commands, paths, or
@@ -84,6 +93,5 @@ supported. Other devices (including a phone) cannot access this server directly.
 The authenticated change stream uses bounded invalidations and a coalesced
 summary cache. The browser reconnects on interruption, marks stale readings
 unavailable and never renews session idle expiry from passive updates.
-The read-only API is in [web-api-v1.yaml](schemas/web-api-v1.yaml); signed
-response and revocation routes are not part of this checkpoint. The full web
-release will include both increments only after the release gates pass.
+The versioned API is documented in [web-api-v1.yaml](schemas/web-api-v1.yaml).
+Read-only mode rejects signed response/revocation requests at the server.

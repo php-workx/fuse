@@ -57,6 +57,7 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request) {
 			authError(w, err)
 			return
 		}
+		view.ReadOnly = h.readOnly
 		writeJSON(w, 200, view)
 	case "session/logout":
 		if !requireMethod(w, r, http.MethodPost) || !noParameters(w, r) {
@@ -82,6 +83,8 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request) {
 		h.eventsRoute(w, r, route == "exports/events")
 	case "pending":
 		h.pendingRoute(w, r, id)
+	case "grants":
+		h.grantsRoute(w, r, id)
 	default:
 		h.dynamicRoute(w, r, id, route)
 	}
@@ -126,6 +129,7 @@ func (h *Handler) pairRoute(w http.ResponseWriter, r *http.Request) {
 		authError(w, err)
 		return
 	}
+	view.ReadOnly = h.readOnly
 	writeJSON(w, 200, struct {
 		sessionView
 		Token string `json:"token"`
@@ -232,8 +236,12 @@ func (h *Handler) dynamicRoute(w http.ResponseWriter, r *http.Request, id sessio
 	}
 	reveal := len(parts) == 3 && parts[2] == "reveal"
 	if len(parts) == 3 && !reveal {
-		if (parts[0] == "pending" && parts[2] == "response") || (parts[0] == "grants" && parts[2] == "revoke") {
-			webError(w, 403, "read_only", "Console is read-only")
+		if parts[0] == "pending" && parts[2] == "response" {
+			h.pendingResponse(w, r, id, parts[1])
+			return
+		}
+		if parts[0] == "grants" && parts[2] == "revoke" {
+			h.grantRevoke(w, r, id, parts[1])
 			return
 		}
 		webError(w, 404, "not_found", notFoundMessage)
@@ -365,11 +373,20 @@ func (h *Handler) pendingDetail(w http.ResponseWriter, r *http.Request, id sessi
 		}{item, detail.Complete, detail.Scopes})
 		return
 	}
+	var revision string
+	if !h.readOnly {
+		revision, err = h.auth.revealRevision(id, handle, entry.tag)
+		if err != nil {
+			readError(w, err)
+			return
+		}
+	}
 	// The embedding shadow prevents the server-local identity from being sent.
 	writeJSON(w, 200, struct {
 		monitor.PendingDetail
-		Summary pendingItem `json:"summary"`
-	}{detail, item})
+		Summary  pendingItem `json:"summary"`
+		Revision string      `json:"revision,omitempty"`
+	}{detail, item, revision})
 }
 
 func readError(w http.ResponseWriter, err error) {
