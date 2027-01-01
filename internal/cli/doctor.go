@@ -677,8 +677,12 @@ func installedFuseMatcherSummary(settings map[string]interface{}) string {
 	if hasOwnedSkillHook(settings) {
 		skill = "configured (Claude Code >=2.1.332; PowerShell blocked; live unverified)"
 	}
-	return fmt.Sprintf("Bash: %s; MCP: %s; native file: %d/4 (configured); skill shell: %s",
-		present(matchers["Bash"]), present(matchers["mcp__.*"]), native, skill)
+	search := "not configured (opt-in --search-hooks)"
+	if matchers[claudeSearchMatcher] {
+		search = "configured (bounded directory checks; live unverified)"
+	}
+	return fmt.Sprintf("Bash: %s; MCP: %s; native file: %d/4 (configured); skill shell: %s; native search: %s",
+		present(matchers["Bash"]), present(matchers["mcp__.*"]), native, skill, search)
 }
 
 // hasExpectedHookInEntry checks the expected command, type, and timeout
@@ -1055,13 +1059,16 @@ func checkCodexSecurityPosture() checkResult {
 			return checkResult{
 				name:   checkNameCodexSecurityPosture,
 				status: "PASS",
-				detail: fmt.Sprintf("Codex native hook looks correct in %s", hooksPath),
+				detail: fmt.Sprintf("Codex native hook configured in %s; review /hooks trust where required; live unverified", hooksPath),
 			}
 		}
 	}
 
 	warnings := codexSecurityWarnings(doc)
 	if len(warnings) > 0 {
+		if codexManagedHooksOnly(doc) {
+			warnings = append(warnings, "Codex allows managed hooks only; local native hook cannot be relied on")
+		}
 		warnings = append(nativeWarnings, warnings...)
 	}
 	if len(warnings) > 0 {

@@ -33,6 +33,9 @@ func TestClaudeSkillHookLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = installCmd.Flags().Set("skill-hooks", "false") })
+	if err := installCmd.RunE(installCmd, []string{"codex"}); err == nil || !strings.Contains(err.Error(), "--skill-hooks") {
+		t.Fatalf("Codex accepted Claude-only skill flag: %v", err)
+	}
 	installCmd.SetIn(strings.NewReader("1\n"))
 	t.Cleanup(func() { installCmd.SetIn(nil) })
 	if err := installCmd.RunE(installCmd, []string{"claude"}); err != nil {
@@ -99,6 +102,9 @@ func TestClaudeSkillHookMalformedShapeUntouched(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if check := checkClaudeSettings(); check.status != "WARN" || !strings.Contains(check.detail, "invalid Claude hook configuration") {
+		t.Fatalf("doctor did not warn about malformed event: %#v", check)
+	}
 	if err := installClaude(false); err == nil {
 		t.Fatal("install accepted malformed event")
 	}
@@ -146,5 +152,18 @@ func TestClaudeOwnedHookConditionalAndAsyncRewake(t *testing.T) {
 	writeJSONForTest(t, claudeSettingsPath(), actual)
 	if got := checkClaudeSettings(); got.status != "WARN" || !strings.Contains(got.detail, "disableAllHooks") {
 		t.Errorf("doctor accepted disabled hooks: %s (%s)", got.status, got.detail)
+	}
+}
+
+func TestClaudeSkillHookEntryWithNoHooks(t *testing.T) {
+	settings := map[string]interface{}{"hooks": map[string]interface{}{
+		claudeSkillEvent: []interface{}{map[string]interface{}{"matcher": claudeSkillMatcher}},
+	}}
+	if err := validateClaudeHookSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	mergeFuseHookEventMatchers(settings, claudeSkillEvent, []string{claudeSkillMatcher})
+	if !hasOwnedSkillHook(settings) || !claudeFailureBlockingConfigured(settings) {
+		t.Fatal("empty valid matcher was not populated")
 	}
 }

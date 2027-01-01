@@ -26,6 +26,7 @@ const (
 	codexFuseHookCommand = "FUSE_HOOK_AGENT=codex " + fuseHookCommand
 	claudeSkillEvent     = "PreSkillShellCommand"
 	claudeSkillMatcher   = "Bash|PowerShell"
+	claudeSearchMatcher  = "Grep|Glob"
 )
 
 var detectCodexNativeHooksSupport = defaultDetectCodexNativeHooksSupport
@@ -43,19 +44,27 @@ var installCmd = &cobra.Command{
 		if installClaudeSkillHooks && target != "claude" {
 			return fmt.Errorf("--skill-hooks is only supported for the 'claude' target")
 		}
-		return runInstallWithSelectedProfile(cmd, target, installClaudeSecure, installClaudeSkillHooks)
+		if installClaudeSearchHooks && target != "claude" {
+			return fmt.Errorf("--search-hooks is only supported for the 'claude' target")
+		}
+		return runInstallWithSelectedProfile(cmd, target, claudeInstallOptions{
+			secure: installClaudeSecure, skillHooks: installClaudeSkillHooks, searchHooks: installClaudeSearchHooks,
+		})
 	},
 }
 
 var (
-	installClaudeSecure     bool
-	installClaudeSkillHooks bool
+	installClaudeSecure      bool
+	installClaudeSkillHooks  bool
+	installClaudeSearchHooks bool
 )
 
 func init() {
 	installCmd.Flags().BoolVar(&installClaudeSecure, "secure", false, "merge recommended secure Claude settings during install")
 	installCmd.Flags().BoolVar(&installClaudeSkillHooks, "skill-hooks", false,
 		"opt in to injected skill command checks (Claude Code >=2.1.332; PowerShell blocked)")
+	installCmd.Flags().BoolVar(&installClaudeSearchHooks, "search-hooks", false,
+		"opt in to bounded native Grep/Glob checks (broad searches need one-use approval)")
 	rootCmd.AddCommand(installCmd)
 }
 
@@ -136,10 +145,14 @@ func installClaude(secure bool) error {
 }
 
 func installClaudeWithProfile(secure bool, profile string) error {
-	return installClaudeWithOptions(secure, false, profile)
+	return installClaudeWithOptions(claudeInstallOptions{secure: secure}, profile)
 }
 
-func installClaudeWithOptions(secure, skillHooks bool, profile string) error {
+type claudeInstallOptions struct {
+	secure, skillHooks, searchHooks bool
+}
+
+func installClaudeWithOptions(opts claudeInstallOptions, profile string) error {
 	settingsPath := claudeSettingsPath()
 	if err := rejectSymlinkedClaudeSettingsPath(settingsPath); err != nil {
 		return err
@@ -171,7 +184,7 @@ func installClaudeWithOptions(secure, skillHooks bool, profile string) error {
 		return fmt.Errorf("invalid %s: %w", settingsPath, err)
 	}
 
-	if secure {
+	if opts.secure {
 		if err := mergeClaudeSecureSettings(settings); err != nil {
 			return fmt.Errorf("merge secure Claude settings: %w", err)
 		}
@@ -179,12 +192,17 @@ func installClaudeWithOptions(secure, skillHooks bool, profile string) error {
 
 	// Merge the fuse hook into settings.
 	mergeFuseHook(settings)
-	if secure {
+	if opts.secure {
 		mergeFuseSecureNativeFileHooks(settings)
 	}
-	skillHooks = skillHooks || hasOwnedSkillHook(settings)
-	if skillHooks {
+	opts.skillHooks = opts.skillHooks || hasOwnedSkillHook(settings)
+	if opts.skillHooks {
 		mergeFuseHookEventMatchers(settings, claudeSkillEvent, []string{claudeSkillMatcher})
+	}
+
+	opts.searchHooks = opts.searchHooks || hasOwnedClaudeMatcher(settings, "PreToolUse", claudeSearchMatcher)
+	if opts.searchHooks {
+		mergeFuseHookMatchers(settings, []string{claudeSearchMatcher})
 	}
 
 	if err := prepareFuseInstallState(profile, filepath.Dir(settingsPath)); err != nil {
@@ -198,8 +216,11 @@ func installClaudeWithOptions(secure, skillHooks bool, profile string) error {
 	printHookBinaryInfo()
 	fmt.Println("Claude Code will now use fuse for command safety checks.")
 	fmt.Println("Host failure blocking requires Claude Code v2.1.295 or newer; verify your host version.")
-	if skillHooks {
+	if opts.skillHooks {
 		fmt.Println("Injected skill command hooks require Claude Code v2.1.332 or newer; PowerShell and approval-required skill commands are blocked.")
+	}
+	if opts.searchHooks {
+		fmt.Println("Native search hooks enabled; broad searches require one-use approval or are blocked when scope cannot be verified.")
 	}
 	return nil
 }
@@ -293,11 +314,15 @@ func hasOwnedClaudeHook(entry map[string]interface{}) bool {
 }
 
 func hasOwnedSkillHook(settings map[string]interface{}) bool {
+	return hasOwnedClaudeMatcher(settings, claudeSkillEvent, claudeSkillMatcher)
+}
+
+func hasOwnedClaudeMatcher(settings map[string]interface{}, event, matcher string) bool {
 	hooks, _ := settings["hooks"].(map[string]interface{})
-	entries, _ := hooks[claudeSkillEvent].([]interface{})
+	entries, _ := hooks[event].([]interface{})
 	for _, raw := range entries {
 		entry, _ := raw.(map[string]interface{})
-		if entry["matcher"] == claudeSkillMatcher && hasOwnedClaudeHook(entry) {
+		if entry["matcher"] == matcher && hasOwnedClaudeHook(entry) {
 			return true
 		}
 	}
@@ -307,21 +332,8 @@ func hasOwnedSkillHook(settings map[string]interface{}) bool {
 // ensureFuseHookInEntry ensures the "fuse hook evaluate" command is present
 // in the hooks array of a matcher entry. Returns the updated entry.
 func ensureFuseHookInEntry(entry map[string]interface{}) map[string]interface{} {
-	hooksRaw, ok := entry["hooks"]
-	if !ok {
-		entry["hooks"] = fuseHooksToInterface([]fuseHookEntry{
-			{Type: "command", Command: fuseHookCommand, Timeout: 300, OnFailure: "block"},
-		})
-		return entry
-	}
-
-	hooks, ok := hooksRaw.([]interface{})
-	if !ok {
-		entry["hooks"] = fuseHooksToInterface([]fuseHookEntry{
-			{Type: "command", Command: fuseHookCommand, Timeout: 300, OnFailure: "block"},
-		})
-		return entry
-	}
+	// Settings were validated before merging; a missing hooks field is empty.
+	hooks, _ := entry["hooks"].([]interface{})
 
 	// Check if fuse hook already exists.
 	found := false
@@ -513,6 +525,7 @@ func installCodexNative(configPath, existing, profile string) error {
 		return fmt.Errorf("writing %s: %w", configPath, err)
 	}
 	fmt.Printf("fuse Codex native hook installed in %s\n", hooksPath)
+	fmt.Println("Review and trust the exact Fuse hook in Codex /hooks where required; configuration alone does not verify delivery.")
 	printHookBinaryInfo()
 	return nil
 }
@@ -650,6 +663,11 @@ func mergeCodexConfig(existing string) string {
 
 func mergeCodexNativeHooksConfig(existing string) string {
 	result := strings.TrimSpace(removeCodexIntegration(existing))
+	doc, _ := parseCodexConfig(existing)
+	features, _ := doc["features"].(map[string]interface{})
+	if _, canonical := features["hooks"]; canonical {
+		result = upsertTOMLAssignment(result, codexFeaturesHeader, "[features]\n", "hooks = true")
+	}
 	result = upsertTOMLAssignment(result, codexFeaturesHeader, "[features]\n", "codex_hooks = true")
 	if !strings.HasSuffix(result, "\n") {
 		result += "\n"
@@ -734,12 +752,29 @@ func upsertTOMLAssignment(existing, sectionPattern, sectionHeader, assignment st
 			if strings.HasSuffix(line, "\r") {
 				ending = "\r"
 			}
-			return prefix + assignment + ending
+			return prefix + assignment + booleanTOMLComment(line) + ending
 		})
 	} else {
 		section = strings.TrimRight(section, "\n") + "\n" + assignment + "\n"
 	}
 	return existing[:start] + section + existing[sectionEnd:]
+}
+
+// Feature assignments are booleans. Preserve attached comments on the
+// existing boolean without interpreting a hash inside a non-boolean value.
+func booleanTOMLComment(line string) string {
+	line = strings.TrimSuffix(line, "\r")
+	hash := strings.IndexByte(line, '#')
+	if hash < 0 {
+		return ""
+	}
+	before := line[:hash]
+	_, value, ok := strings.Cut(before, "=")
+	value = strings.TrimSpace(value)
+	if !ok || (value != "true" && value != "false") {
+		return ""
+	}
+	return line[len(strings.TrimRight(before, " \t")):]
 }
 
 func nextTOMLSectionBoundary(s string, from int) int {

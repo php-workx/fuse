@@ -748,8 +748,8 @@ func TestIntegration_NonBashToolAllowed(t *testing.T) {
 	skipIfShort(t)
 	withIsolatedHome(t)
 
-	// Non-Bash, non-MCP tools should always be allowed through the hook.
-	tools := []string{"Read", "Write", "Edit", "Grep", "Glob"}
+	// Normal native file operations and unregistered tools remain allowed.
+	tools := []string{"Read", "Write", "Edit", "WebSearch"}
 	for _, tool := range tools {
 		t.Run(tool, func(t *testing.T) {
 			input := `{"tool_name":"` + tool + `","tool_input":{"path":"/tmp/test"},"session_id":"integ-test","cwd":"/tmp"}`
@@ -761,6 +761,17 @@ func TestIntegration_NonBashToolAllowed(t *testing.T) {
 				t.Errorf("expected exit code 0 for %s tool, got %d; stderr: %s", tool, exitCode, stderr.String())
 			}
 		})
+	}
+}
+
+func TestIntegration_NativeSearchMalformedBlocked(t *testing.T) {
+	withIsolatedHome(t)
+	for _, tool := range []string{"Grep", "Glob"} {
+		input := `{"tool_name":"` + tool + `","tool_input":{"path":"/tmp/test"},"session_id":"integ-test","cwd":"/tmp"}`
+		var stderr bytes.Buffer
+		if adapters.RunHook(strings.NewReader(input), &stderr) != 2 {
+			t.Fatalf("malformed %s unexpectedly allowed", tool)
+		}
 	}
 }
 

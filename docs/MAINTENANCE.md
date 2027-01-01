@@ -35,11 +35,49 @@ without altering unrelated handlers. Doctor distinguishes configuration
 from live certification.
 
 A Code Mode action can use native search tools without going through
-Bash. Grep/Glob are not registered by the installer in this increment;
-their recursive target semantics and scoped approval behavior require
-separate verification. Avoid claiming all file searches are intercepted.
+Bash. `fuse install claude --search-hooks` is an explicit opt-in that
+registers Grep and Glob with the same synchronous failure blocking (Claude
+>=2.1.295). It can be combined with `--skill-hooks` and `--secure`. A
+verified regular-file Grep uses native file path protection. Directory
+searches are not assumed safe even when the glob looks harmless: Fuse
+conservatively inventories potential descendants (metadata only, not file
+contents), ignoring host filtering assumptions, up to 1,024 entries, depth
+32 and a 100 ms inventory budget. Protected entries, symlinks inside the
+scope, special targets or unreadable metadata, uncertain glob/path syntax and budget
+failure veto the operation in enabled mode. This may block a repository-root
+search if it contains protected Git hooks; narrow to a known source directory.
+Otherwise broad search requires a signed one-use approval bound to the exact
+tool, raw input, resolved root, inventory, session and tool-call ID, with a
+fresh inventory before allowing. Sensitive single-file searches likewise
+require one-use approval. Unknown or invalid request identity cannot obtain
+a grant; dry-run observes valid classified decisions and allows, but malformed
+or unresolved inputs fail closed.
+
+The explicit approval flow displays the original local search request; normal
+search classification and hook response history use a tool/root label, not a
+raw pattern. As with other approval flows, the local pending request and TUI
+response observations may contain signed review details; privacy-safe v2
+exports omit raw commands, paths and opaque grant identities. Inventory checks
+are conservative observations before host execution, not filesystem locking
+or a sandbox. They cannot guarantee protection after a host callback returns,
+or when the host never delivers a callback, and they do not prove content
+identity or hardlink security. Native Windows approvals remain unavailable.
 The host can also insert file references without invoking a tool.
-See the [Code Mode reference](https://code.claude.com/docs/en/code-mode).
+See the [Code Mode reference](https://code.claude.com/docs/en/code-mode) and
+[Agent SDK tool inputs](https://code.claude.com/docs/en/agent-sdk/python).
+The host's own read-deny filtering is best-effort, not a reason to bypass
+protected-target checks. Live host behavior remains unverified.
+
+Current Codex uses the canonical `[features].hooks` setting and accepts
+`codex_hooks` as a legacy alias. Explicit native installation enables the
+legacy key and reconciles an existing canonical key; a conflicting or disabled
+setting is not treated as verified. Local native installation refuses a
+managed-only hook configuration rather than overriding administrator policy.
+Codex versions that require trust review skip unmanaged hooks until the user
+reviews and trusts their exact definition in `/hooks`; Fuse does not
+automatically trust or bypass this step. Doctor reports configuration, not
+proof that a host dispatches a hook or refuses a failed hook. Consult the
+[Codex hooks reference](https://developers.openai.com/de-DE/docs/hooks).
 
 Use `fuse doctor` and `fuse doctor --security` to check registration, the actual
 hook executable on PATH and mediation posture. Do not execute an untrusted
@@ -59,6 +97,9 @@ behavior on Windows. The PowerShell binary installer remains a separate native
 verification item: stop Fuse processes before upgrading; do not assume an
 in-use binary can be safely replaced. Native Windows installer and hook tests
 require a Windows runner before declaring native behavior verified.
+
+See [Harness verification](HARNESS_VERIFICATION.md) for the version-specific
+contract matrix and an isolated live verification checklist with benign canaries.
 
 ## Safe installation changes
 

@@ -60,7 +60,7 @@ func TestSkillHookRejectsAmbiguousEnvelope(t *testing.T) {
 		strings.Replace(valid, `"tool_use_id":"skill-call-fixture"`, `"tool_use_id":123`, 1),
 	} {
 		var stderr bytes.Buffer
-		if got := RunHook(strings.NewReader(raw), &stderr); got != 2 {
+		if RunHook(strings.NewReader(raw), &stderr) != 2 {
 			t.Fatalf("malformed envelope allowed: %s", raw)
 		}
 	}

@@ -24,14 +24,29 @@ uninstall tests verify unrelated skill/other-event entries survive, and
 malformed event settings are not overwritten. Report configured vs live
 unverified in doctor.
 
-### Remaining search and live scope
+### Bounded native search increment
 
-Do not register Grep/Glob before implementing bounded target/pattern
-analysis and demonstrating that a broad directory search cannot silently
-receive SAFE or bypass protected targets. Verify literal file and
-directory/pattern cases, symlink/context drift, path/pattern aliases,
-malformed envelopes and once-only approval semantics. Keep these searches
-explicitly uncovered in the interim.
+Register Grep/Glob only on explicit `--search-hooks` opt-in. Accept documented
+typed tool fields and resolvable local paths, preserving raw symlink/parent
+order. Direct regular-file Grep uses native path rules. Inventory every
+potential directory descendant conservatively using metadata only and bounded
+entry/depth/time budgets; reject protected paths, unsupported entries, symlinks
+and incomplete inventory. Never infer SAFE from a broad pattern or host ignore
+behavior. Require exact session/call/root/inventory-bound once approval and
+repeat observation before returning allow. Existing signed manager is the only
+approval authority. Treat host runtime coverage and post-callback filesystem
+changes as limitations, not certification. Test real callback entry point and
+signed pending response including inventory drift; no real search execution.
+
+### Codex configuration and trust contract
+
+Verify with the locally installed version (observed 0.172.0-alpha.2) in
+isolated HOME/CODEX_HOME without starting a model session. Canonical
+`features.hooks=false` overrides `codex_hooks=true`; installer must reconcile
+both when canonical is present, and doctor must not report inconsistent/
+disabled hooks or background handlers as configured mediation. Respect
+managed-only restrictions. Document required host trust review via `/hooks`
+and do not auto-trust or claim deployment certification.
 
 ## Live contract verification
 

@@ -156,14 +156,27 @@ func codexSecurityWarnings(doc codexConfigDocument) []string {
 	return append(warnings, codexFallbackAvailabilityWarnings(fuseShell)...)
 }
 
+func codexManagedHooksOnly(doc codexConfigDocument) bool {
+	value, exists := doc["allow_managed_hooks_only"]
+	return exists && value != false
+}
+
 func codexNativeHooksEnabled(doc codexConfigDocument) bool {
+	if codexManagedHooksOnly(doc) {
+		return false
+	}
 	features, _ := doc["features"].(map[string]interface{})
+	if canonical, exists := features["hooks"]; exists {
+		legacy, present := features["codex_hooks"]
+		// Inconsistent keys are not a portable enabled configuration.
+		return canonical == true && (!present || legacy == true)
+	}
 	return features["codex_hooks"] == true
 }
 
 func codexNativeHookWarnings(hooksData []byte) []string {
 	if !codexHooksJSONContainsFuseHook(hooksData) {
-		return []string{"hooks.json is missing the expected Fuse Bash PreToolUse hook"}
+		return []string{"hooks.json is missing the expected Fuse Bash PreToolUse hook (synchronous required)"}
 	}
 	return nil
 }
@@ -193,7 +206,21 @@ func codexHooksJSONContainsFuseHook(hooksData []byte) bool {
 		if matcher != "Bash" {
 			continue
 		}
-		if hasExpectedHookInEntry(entry, codexFuseHookCommand) {
+		if hasSynchronousCodexHook(entry) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSynchronousCodexHook(entry map[string]interface{}) bool {
+	hooks, _ := extractHooksArray(entry)
+	for _, raw := range hooks {
+		if !isExpectedHookDef(raw, codexFuseHookCommand) {
+			continue
+		}
+		hook := raw.(map[string]interface{})
+		if value, present := hook["async"]; !present || value == false {
 			return true
 		}
 	}

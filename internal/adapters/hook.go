@@ -158,7 +158,7 @@ func runHookInternal(ctx context.Context, stdin io.Reader, stderr io.Writer) int
 		return 2
 	}
 
-	if req.ToolName != "Bash" && !strings.HasPrefix(req.ToolName, "mcp__") && !isNativeClaudeFileTool(req.ToolName) {
+	if req.ToolName != "Bash" && !strings.HasPrefix(req.ToolName, "mcp__") && !isNativeClaudeFileTool(req.ToolName) && !isNativeSearchTool(req.ToolName) {
 		return 0
 	}
 	snapshot, err := runtimepolicy.Load(true)
@@ -177,6 +177,8 @@ func runHookInternal(ctx context.Context, stdin io.Reader, stderr io.Writer) int
 		exitCode = handleMCPTool(ctx, req, stderr, snapshot, dryRun)
 	case req.ToolName == "Bash":
 		exitCode = handleBashTool(ctx, req, stderr, snapshot, dryRun)
+	case isNativeSearchTool(req.ToolName):
+		exitCode = handleNativeSearch(ctx, req, stderr, snapshot, dryRun)
 	default:
 		exitCode = handleNativeFileTool(ctx, req, stderr, snapshot, dryRun)
 	}
@@ -389,6 +391,7 @@ type hookApprovalInput struct {
 	dryRun        bool
 	authorization authorizationContext
 	raw           string
+	logCommand    string // optional privacy-minimized history label
 	verify        func() error
 }
 
@@ -455,7 +458,10 @@ func handleApproval(ctx context.Context, stderr io.Writer, input hookApprovalInp
 
 	cleanupExecutionState(database, cfg)
 
-	cmd := input.raw
+	cmd := input.logCommand
+	if cmd == "" {
+		cmd = input.raw
+	}
 	if cmd == "" {
 		cmd = extractCommandFromResult(result)
 	}
