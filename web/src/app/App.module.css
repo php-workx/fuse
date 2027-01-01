@@ -95,3 +95,8 @@
   max-width: 90rem;
   margin: 0 auto;
 }
+
+@media (max-width: 35em) {
+  .topbar { padding: 0 0.6rem; }
+  .topbar :global(.mantine-Group-root) { gap: 0.25rem; }
+}

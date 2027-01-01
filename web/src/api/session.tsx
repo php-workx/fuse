@@ -5,10 +5,11 @@ export const SESSION_KEY = 'fuse.console.session';
 const tokenFormat = /^[A-Za-z0-9_-]{43}$/;
 
 type SessionView = { read_only: true; server_time: string; expires_at: string; idle_expires_at: string };
-type LocalStatus = { database: string; secret: string; mode: string; profile: string; policy: string };
+export type LocalStatus = { database: string; secret: string; mode: string; profile: string; policy: string };
 type Phase = 'unpaired' | 'checking' | 'paired' | 'offline';
 type SessionState = { phase: Phase; view: SessionView | null; status: LocalStatus | null; error: string | null };
-type ConsoleSession = SessionState & { pair: (code: string) => Promise<void>; refresh: () => Promise<void>; logout: () => Promise<void> };
+export type ReadPath = '/status' | '/pending' | '/summary' | '/events';
+type ConsoleSession = SessionState & { read: (path: ReadPath, params: URLSearchParams, signal: AbortSignal) => Promise<unknown>; openStream: (signal: AbortSignal) => Promise<Response>; pair: (code: string) => Promise<void>; refresh: () => Promise<void>; logout: () => Promise<void> };
 const SessionContext = createContext<ConsoleSession | null>(null);
 
 class RequestFailure extends Error {
@@ -31,7 +32,7 @@ function sessionView(value: unknown): SessionView {
   return { read_only, server_time, expires_at, idle_expires_at };
 }
 
-function localStatus(value: unknown): LocalStatus {
+export function localStatus(value: unknown): LocalStatus {
   const data = object(value);
   const domains = {
     database: ['missing', 'ready', 'incompatible', 'unavailable'], secret: ['unknown', 'available', 'unavailable'],
@@ -152,6 +153,28 @@ export function SessionProvider({ children, onClear }: Readonly<{ children: Reac
     }
   }, [clear]);
 
+  const authorizedRead = useCallback(async (path: string, signal: AbortSignal, stream: boolean): Promise<Response> => {
+    const bearer = token.current;
+    if (!bearer) throw new RequestFailure('unauthorized');
+    const headers = new Headers({ Accept: stream ? 'text/event-stream' : 'application/json', Authorization: `Bearer ${bearer}` });
+    const response = await fetch(`/api/v1${path}`, {
+      headers, signal: stream ? signal : AbortSignal.any([signal, AbortSignal.timeout(6_000)]),
+      credentials: 'omit', cache: 'no-store', mode: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
+    });
+    if (response.status === 401) {
+      if (token.current === bearer && !signal.aborted) clear();
+      throw new RequestFailure('unauthorized');
+    }
+    if (!response.ok || token.current !== bearer || signal.aborted) throw new RequestFailure('unavailable');
+    return response;
+  }, [clear]);
+  const read = useCallback(async (path: ReadPath, params: URLSearchParams, signal: AbortSignal) => {
+    const query = params.toString();
+    const response = await authorizedRead(query ? `${path}?${query}` : path, signal, false);
+    return response.json() as Promise<unknown>;
+  }, [authorizedRead]);
+  const openStream = useCallback((signal: AbortSignal) => authorizedRead('/stream', signal, true), [authorizedRead]);
+
   const refresh = useCallback(async () => { if (token.current) await check(token.current, true, true); else clear(); }, [check, clear]);
 
   const logout = useCallback(async () => {
@@ -189,7 +212,7 @@ export function SessionProvider({ children, onClear }: Readonly<{ children: Reac
     return () => { window.removeEventListener('pointerdown', interaction); window.removeEventListener('keydown', interaction); };
   }, [state.phase, check]);
 
-  const contextValue = useMemo(() => ({ ...state, pair, refresh, logout }), [state, pair, refresh, logout]);
+  const contextValue = useMemo(() => ({ ...state, pair, refresh, logout, read, openStream }), [state, pair, refresh, logout, read, openStream]);
   return <SessionContext.Provider value={contextValue}>{children}</SessionContext.Provider>
 }
 

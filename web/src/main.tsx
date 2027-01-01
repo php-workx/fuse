@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { HashRouter } from 'react-router-dom';
 import { App } from './app/App';
 import { SessionProvider } from './api/session';
+import { LiveProvider } from './api/LiveProvider';
 
 const theme = createTheme({
   primaryColor: 'indigo',
@@ -23,7 +24,7 @@ createRoot(target).render(
     <MantineProvider theme={theme} defaultColorScheme="dark" getStyleNonce={getStyleNonce}>
       <QueryClientProvider client={queryClient}>
         <HashRouter>
-          <SessionProvider onClear={clearCache}><App /></SessionProvider>
+          <SessionProvider onClear={clearCache}><LiveProvider><App /></LiveProvider></SessionProvider>
         </HashRouter>
       </QueryClientProvider>
     </MantineProvider>
