@@ -90,10 +90,14 @@ func uninstallClaude() error {
 		return fmt.Errorf("reading %s: %w", settingsPath, err)
 	}
 
-	if validationErr := validateHookSettings(settings); validationErr != nil {
+	if validationErr := validateClaudeHookSettings(settings); validationErr != nil {
 		return fmt.Errorf("invalid %s: %w", settingsPath, validationErr)
 	}
-	if removeFuseHook(settings) {
+	modified := removeFuseHook(settings)
+	if removeFuseHookEvent(settings, claudeSkillEvent) {
+		modified = true
+	}
+	if modified {
 		if err := writeJSONFile(settingsPath, settings); err != nil {
 			return fmt.Errorf("writing %s: %w", settingsPath, err)
 		}
@@ -106,12 +110,16 @@ func uninstallClaude() error {
 // removeFuseHook removes fuse hook entries from a settings map.
 // Returns true if any modifications were made.
 func removeFuseHook(settings map[string]interface{}) bool {
+	return removeFuseHookEvent(settings, "PreToolUse")
+}
+
+func removeFuseHookEvent(settings map[string]interface{}, event string) bool {
 	hooksObj, ok := settings["hooks"].(map[string]interface{})
 	if !ok {
 		return false
 	}
 
-	preToolUse, ok := extractPreToolUse(hooksObj)
+	preToolUse, ok := hooksObj[event].([]interface{})
 	if !ok {
 		return false
 	}
@@ -131,9 +139,9 @@ func removeFuseHook(settings map[string]interface{}) bool {
 
 	if modified {
 		if len(cleaned) > 0 {
-			hooksObj["PreToolUse"] = cleaned
+			hooksObj[event] = cleaned
 		} else {
-			delete(hooksObj, "PreToolUse")
+			delete(hooksObj, event)
 		}
 	}
 

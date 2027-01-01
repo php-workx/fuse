@@ -17,6 +17,30 @@ and verify on a disposable workspace. Doctor reports configuration only; it
 does not execute the host or certify Code Mode. Older hosts may not enforce
 this setting. See the [official hooks reference](https://code.claude.com/docs/en/hooks).
 
+For injected skill commands, Claude Code >=2.1.332 delivers a separate
+`PreSkillShellCommand` callback. Upgrade before running
+`fuse install claude --skill-hooks` (combine with `--secure` if desired).
+Earlier hosts ignore the event and may warn. This opt-in registers both
+Bash and PowerShell with synchronous failure blocking. Bash uses the
+existing classification and mode semantics; in enforcement mode a
+decision requiring approval is denied at skill-load time, without
+consuming an ordinary tool-call grant or queuing an approval. Request
+the operation as an ordinary tool call instead. PowerShell callbacks are
+rejected because the PowerShell classifier is not supported. Malformed
+or unexpected event envelopes fail closed. Plain reinstall repairs
+previously installed Fuse skill hooks, including host background/conditional
+handler fields that prevent mediation. Doctor warns when `disableAllHooks`
+is set; Fuse does not change this user setting. Uninstall removes Fuse entries
+without altering unrelated handlers. Doctor distinguishes configuration
+from live certification.
+
+A Code Mode action can use native search tools without going through
+Bash. Grep/Glob are not registered by the installer in this increment;
+their recursive target semantics and scoped approval behavior require
+separate verification. Avoid claiming all file searches are intercepted.
+The host can also insert file references without invoking a tool.
+See the [Code Mode reference](https://code.claude.com/docs/en/code-mode).
+
 Use `fuse doctor` and `fuse doctor --security` to check registration, the actual
 hook executable on PATH and mediation posture. Do not execute an untrusted
 PATH binary to learn its version. When the doctor reports a stale or unknown

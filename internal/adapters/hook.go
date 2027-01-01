@@ -54,12 +54,14 @@ func init() {
 	}
 }
 
-// HookRequest is the JSON input from Claude Code's PreToolUse hook.
+// HookRequest is the JSON input from a tool-use or skill-shell hook.
 type HookRequest struct {
-	ToolName  string          `json:"tool_name"`
-	ToolInput json.RawMessage `json:"tool_input"`
-	SessionID string          `json:"session_id"`
-	Cwd       string          `json:"cwd"`
+	HookEventName string          `json:"hook_event_name"`
+	ToolUseID     string          `json:"tool_use_id"`
+	ToolName      string          `json:"tool_name"`
+	ToolInput     json.RawMessage `json:"tool_input"`
+	SessionID     string          `json:"session_id"`
+	Cwd           string          `json:"cwd"`
 }
 
 func hookAgent() string {
@@ -135,7 +137,7 @@ func runHookInternal(ctx context.Context, stdin io.Reader, stderr io.Writer) int
 	}
 	var req HookRequest
 	fields, decodeErr := decodeJSONObject(data)
-	if decodeErr != nil || !exactJSONFields(fields, "tool_name", "tool_input", "session_id", "cwd") {
+	if decodeErr != nil || !exactJSONFields(fields, "tool_name", "tool_input", "session_id", "cwd", "hook_event_name", "tool_use_id") {
 		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Invalid or ambiguous JSON input.")
 		return 2
 	}
@@ -148,6 +150,11 @@ func runHookInternal(ctx context.Context, stdin io.Reader, stderr io.Writer) int
 	// Validate tool_name is present.
 	if req.ToolName == "" {
 		fmt.Fprintln(stderr, "fuse:POLICY_BLOCK STOP. Missing tool_name. Do not retry this exact command. Ask the user for guidance.")
+		return 2
+	}
+
+	if eventErr := validateHookEvent(fields, req); eventErr != nil {
+		fmt.Fprintf(stderr, "fuse:POLICY_BLOCK STOP. %s.\n", eventErr)
 		return 2
 	}
 
@@ -359,12 +366,12 @@ func handleBashTool(ctx context.Context, req HookRequest, stderr io.Writer, snap
 		return allowHookAfterVerification(stderr, verify)
 
 	case core.DecisionApproval:
-		return handleApproval(ctx, stderr, hookApprovalInput{
+		return handleBashApproval(ctx, stderr, hookApprovalInput{
 			req: req, result: result, verdict: verdict,
 			cfg: cfg, dryRun: dryRun, policyState: string(snapshot.Policy.State),
 			authorization: authorization,
 			raw:           input.Command, verify: verify,
-		})
+		}, snapshot, structuralDecision)
 
 	default:
 		// Unknown decision: fail-closed.

@@ -186,11 +186,17 @@ is a lightweight guardrail that runs alongside the agent, not a sandbox.
 ```bash
 fuse install claude           # basic hook (Bash + MCP)
 fuse install claude --secure  # + file tool path checks + recommended Claude settings
+fuse install claude --skill-hooks # optional injected skill command checks (Claude >=2.1.332)
 ```
 
 Claude Code v2.1.295 or newer is required for host-level fail-closed hook
 failure handling. `fuse doctor` checks the local registration; it does not
-certify live host behavior. See [maintenance verification](docs/MAINTENANCE.md).
+certify live host behavior. Opt into skill hooks only after upgrading to
+Claude Code v2.1.332 or newer. Injected Bash commands are classified, but
+commands requiring approval are blocked and must be requested as normal tool
+calls; injected PowerShell is deliberately blocked (unsupported classifier).
+Grep/Glob and live Code Mode coverage are not yet certified. See
+[maintenance verification](docs/MAINTENANCE.md).
 
 ### Codex CLI
 

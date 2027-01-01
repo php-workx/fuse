@@ -24,6 +24,8 @@ const (
 	fuseHookCommand = "fuse hook evaluate"
 
 	codexFuseHookCommand = "FUSE_HOOK_AGENT=codex " + fuseHookCommand
+	claudeSkillEvent     = "PreSkillShellCommand"
+	claudeSkillMatcher   = "Bash|PowerShell"
 )
 
 var detectCodexNativeHooksSupport = defaultDetectCodexNativeHooksSupport
@@ -38,14 +40,22 @@ var installCmd = &cobra.Command{
 		if installClaudeSecure && target != "claude" {
 			return fmt.Errorf("--secure is only supported for the 'claude' target")
 		}
-		return runInstallWithSelectedProfile(cmd, target, installClaudeSecure)
+		if installClaudeSkillHooks && target != "claude" {
+			return fmt.Errorf("--skill-hooks is only supported for the 'claude' target")
+		}
+		return runInstallWithSelectedProfile(cmd, target, installClaudeSecure, installClaudeSkillHooks)
 	},
 }
 
-var installClaudeSecure bool
+var (
+	installClaudeSecure     bool
+	installClaudeSkillHooks bool
+)
 
 func init() {
 	installCmd.Flags().BoolVar(&installClaudeSecure, "secure", false, "merge recommended secure Claude settings during install")
+	installCmd.Flags().BoolVar(&installClaudeSkillHooks, "skill-hooks", false,
+		"opt in to injected skill command checks (Claude Code >=2.1.332; PowerShell blocked)")
 	rootCmd.AddCommand(installCmd)
 }
 
@@ -126,6 +136,10 @@ func installClaude(secure bool) error {
 }
 
 func installClaudeWithProfile(secure bool, profile string) error {
+	return installClaudeWithOptions(secure, false, profile)
+}
+
+func installClaudeWithOptions(secure, skillHooks bool, profile string) error {
 	settingsPath := claudeSettingsPath()
 	if err := rejectSymlinkedClaudeSettingsPath(settingsPath); err != nil {
 		return err
@@ -153,7 +167,7 @@ func installClaudeWithProfile(secure bool, profile string) error {
 	if os.IsNotExist(err) {
 		settings = make(map[string]interface{})
 	}
-	if err := validateHookSettings(settings); err != nil {
+	if err := validateClaudeHookSettings(settings); err != nil {
 		return fmt.Errorf("invalid %s: %w", settingsPath, err)
 	}
 
@@ -168,6 +182,10 @@ func installClaudeWithProfile(secure bool, profile string) error {
 	if secure {
 		mergeFuseSecureNativeFileHooks(settings)
 	}
+	skillHooks = skillHooks || hasOwnedSkillHook(settings)
+	if skillHooks {
+		mergeFuseHookEventMatchers(settings, claudeSkillEvent, []string{claudeSkillMatcher})
+	}
 
 	if err := prepareFuseInstallState(profile, filepath.Dir(settingsPath)); err != nil {
 		return err
@@ -180,6 +198,9 @@ func installClaudeWithProfile(secure bool, profile string) error {
 	printHookBinaryInfo()
 	fmt.Println("Claude Code will now use fuse for command safety checks.")
 	fmt.Println("Host failure blocking requires Claude Code v2.1.295 or newer; verify your host version.")
+	if skillHooks {
+		fmt.Println("Injected skill command hooks require Claude Code v2.1.332 or newer; PowerShell and approval-required skill commands are blocked.")
+	}
 	return nil
 }
 
@@ -194,6 +215,10 @@ func mergeFuseSecureNativeFileHooks(settings map[string]interface{}) {
 }
 
 func mergeFuseHookMatchers(settings map[string]interface{}, matchers []string) {
+	mergeFuseHookEventMatchers(settings, "PreToolUse", matchers)
+}
+
+func mergeFuseHookEventMatchers(settings map[string]interface{}, event string, matchers []string) {
 	// Ensure hooks object exists.
 	hooksObj, _ := settings["hooks"].(map[string]interface{})
 	if hooksObj == nil {
@@ -203,7 +228,7 @@ func mergeFuseHookMatchers(settings map[string]interface{}, matchers []string) {
 
 	// Get or create the PreToolUse array.
 	var preToolUse []interface{}
-	if existing, ok := hooksObj["PreToolUse"]; ok {
+	if existing, ok := hooksObj[event]; ok {
 		if arr, ok := existing.([]interface{}); ok {
 			preToolUse = arr
 		}
@@ -223,28 +248,60 @@ func mergeFuseHookMatchers(settings map[string]interface{}, matchers []string) {
 		preToolUse = upsertMatcherEntry(preToolUse, wanted)
 	}
 
-	hooksObj["PreToolUse"] = preToolUse
+	hooksObj[event] = preToolUse
 }
 
 // upsertMatcherEntry updates an existing matcher entry or appends a new one.
 func upsertMatcherEntry(preToolUse []interface{}, wanted fuseMatcherEntry) []interface{} {
+	first := -1
+	repaired := false
 	for i, entry := range preToolUse {
 		entryMap, ok := entry.(map[string]interface{})
-		if !ok {
+		if !ok || entryMap["matcher"] != wanted.Matcher {
 			continue
 		}
-		matcher, _ := entryMap["matcher"].(string)
-		if matcher == wanted.Matcher {
+		if first < 0 {
+			first = i
+		}
+		if hasOwnedClaudeHook(entryMap) {
 			preToolUse[i] = ensureFuseHookInEntry(entryMap)
-			return preToolUse
+			repaired = true
 		}
 	}
-	// Not found — add new matcher entry.
-	newEntry := map[string]interface{}{
+	if repaired {
+		return preToolUse
+	}
+	if first >= 0 {
+		preToolUse[first] = ensureFuseHookInEntry(preToolUse[first].(map[string]interface{}))
+		return preToolUse
+	}
+	return append(preToolUse, map[string]interface{}{
 		"matcher": wanted.Matcher,
 		"hooks":   fuseHooksToInterface(wanted.Hooks),
+	})
+}
+
+func hasOwnedClaudeHook(entry map[string]interface{}) bool {
+	hooks, _ := entry["hooks"].([]interface{})
+	for _, raw := range hooks {
+		hook, _ := raw.(map[string]interface{})
+		if hook["command"] == fuseHookCommand {
+			return true
+		}
 	}
-	return append(preToolUse, newEntry)
+	return false
+}
+
+func hasOwnedSkillHook(settings map[string]interface{}) bool {
+	hooks, _ := settings["hooks"].(map[string]interface{})
+	entries, _ := hooks[claudeSkillEvent].([]interface{})
+	for _, raw := range entries {
+		entry, _ := raw.(map[string]interface{})
+		if entry["matcher"] == claudeSkillMatcher && hasOwnedClaudeHook(entry) {
+			return true
+		}
+	}
+	return false
 }
 
 // ensureFuseHookInEntry ensures the "fuse hook evaluate" command is present
@@ -267,6 +324,7 @@ func ensureFuseHookInEntry(entry map[string]interface{}) map[string]interface{} 
 	}
 
 	// Check if fuse hook already exists.
+	found := false
 	for _, h := range hooks {
 		hMap, ok := h.(map[string]interface{})
 		if !ok {
@@ -275,11 +333,19 @@ func ensureFuseHookInEntry(entry map[string]interface{}) map[string]interface{} 
 		cmd, _ := hMap["command"].(string)
 		if cmd == fuseHookCommand {
 			// Repair failure behavior of the Fuse-owned hook.
+			hMap["type"] = "command"
 			hMap["timeout"] = float64(300)
 			hMap["onFailure"] = "block"
 			delete(hMap, "async")
-			return entry
+			delete(hMap, "asyncRewake")
+			delete(hMap, "if")
+			delete(hMap, "args")
+			found = true
 		}
+	}
+
+	if found {
+		return entry
 	}
 
 	// Not present, add it.

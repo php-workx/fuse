@@ -10,6 +10,29 @@ Base: the v0.2.0 candidate `3f3d5ee41d0dc79184c3944e2f30de53ceb17ff3`. Work on i
 
 Review version-specific input envelopes from public official documentation. Before adding a registered matcher, implement supported safe/blocked/malformed adapter cases and approval invariants. Test installed configuration, repeat installation, uninstall preserving other event entries and legacy upgrade. Include accurate doctor feature/coverage summaries and minimum versions. Do not treat unresolved/unknown or broad file patterns as proven safe.
 
+### Injected skill commands (first native/skill increment)
+
+Use explicit `--skill-hooks` opt-in rather than executing an untrusted
+host binary for version detection. Older versions ignore the event.
+Use the documented Bash/PowerShell matcher; reject PowerShell rather than
+misclassifying it as Bash. Validate the event and tool-use ID. Skill
+commands with an effective approval requirement are denied instead of
+consuming an existing Bash tool-call grant or creating a pending grant;
+ordinary Bash approval behavior remains unchanged. Preserve dry-run
+and disabled semantics for valid classified Bash input. Reinstall and
+uninstall tests verify unrelated skill/other-event entries survive, and
+malformed event settings are not overwritten. Report configured vs live
+unverified in doctor.
+
+### Remaining search and live scope
+
+Do not register Grep/Glob before implementing bounded target/pattern
+analysis and demonstrating that a broad directory search cannot silently
+receive SAFE or bypass protected targets. Verify literal file and
+directory/pattern cases, symlink/context drift, path/pattern aliases,
+malformed envelopes and once-only approval semantics. Keep these searches
+explicitly uncovered in the interim.
+
 ## Live contract verification
 
 Use local harness versions only in isolated HOME/CODEX_HOME and disposable fixture workspaces. Record actual version and observed allowed and blocked benign canaries; use no real sensitive files or destructive commands. Distinguish synthetic protocol fixtures from live CLI behavior. For Code Mode verify resolved inner tool calls (dynamic arguments, multiple/parallel calls, denial not executed, per-call session/approval identity) rather than certify outer source. If CLI/account unavailable, report support as unverified and provide reproducible instructions; do not lower release gates.

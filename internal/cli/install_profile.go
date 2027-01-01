@@ -21,7 +21,7 @@ func selectInstallProfile(cmd *cobra.Command) (string, error) {
 	return promptInstallProfile(in, cmd.OutOrStdout())
 }
 
-func runInstallWithSelectedProfile(cmd *cobra.Command, target string, secure bool) error {
+func runInstallWithSelectedProfile(cmd *cobra.Command, target string, secure, skillHooks bool) error {
 	profile, err := selectInstallProfile(cmd)
 	if err != nil {
 		return err
@@ -32,7 +32,7 @@ func runInstallWithSelectedProfile(cmd *cobra.Command, target string, secure boo
 
 	switch target {
 	case "claude":
-		return installClaudeWithProfile(secure, profile)
+		return installClaudeWithOptions(secure, skillHooks, profile)
 	case "codex":
 		return installCodexWithProfile(profile)
 	default:
