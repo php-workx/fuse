@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -343,5 +344,40 @@ func TestWebEventDetailBounds(t *testing.T) {
 	}
 	if _, err = reader.EventText(ctx, 0); !errors.Is(err, ErrReadQuery) {
 		t.Fatalf("invalid reveal ID %v", err)
+	}
+}
+
+func TestWebEventDetailMatchesListProjection(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	writer, err := OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	for _, record := range []EventRecord{
+		{Command: "private fixture", Source: "hook", Agent: "claude", Decision: "APPROVAL", StructuralDecision: "CAUTION", Profile: "strict", Metadata: "dry-run", EventAnalysis: EventAnalysis{EffectiveDecision: "BLOCKED", AnalysisStatus: "incomplete", MinimumDecision: "APPROVAL", PolicyState: "primary", AnalysisReasonCodes: []string{"dynamic_target"}, AnalysisInputs: 1}},
+		{Command: "private legacy", Source: "tui", Agent: "manual", Decision: "APPROVAL", UserResponse: "approved_via_tui (scope: once)", Profile: "custom"},
+		{Command: "private unsupported", Source: "unrecognized source", Agent: "unknown agent", Decision: "unknown outcome", StructuralDecision: "unknown structural", Profile: "legacy profile"},
+	} {
+		if err = writer.LogEvent(&record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reader, err := OpenReadDB(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	now := time.Now()
+	page, err := reader.Events(ctx, ReadEventQuery{Window: ReadWindow{From: now.Add(-time.Hour), Until: now.Add(time.Hour)}})
+	if err != nil || len(page.Events) != 3 {
+		t.Fatalf("page: %+v %v", page, err)
+	}
+	for _, listed := range page.Events {
+		detail, err := reader.Event(ctx, listed.ID)
+		if err != nil || !reflect.DeepEqual(listed, detail) {
+			t.Fatalf("inconsistent metadata projection for %d: %+v != %+v (%v)", listed.ID, listed, detail, err)
+		}
 	}
 }

@@ -2,9 +2,11 @@ package webui
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -116,5 +118,33 @@ func TestWebServerRealLoopbackLifecycle(t *testing.T) {
 	if response, err = client.Get(url); err == nil {
 		_ = response.Body.Close()
 		t.Fatal("listener remained open")
+	}
+}
+
+func TestWebRunRejectsInvalidOptionsAndPortConflict(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	reader := monitor.NewReader(filepath.Join(dir, "absent.db"), filepath.Join(dir, "absent.key"))
+	var output bytes.Buffer
+	valid := Options{Port: 0, ReadOnly: true, NoOpen: true, Input: strings.NewReader(""), Output: &output, Reader: reader}
+	for _, change := range []func(*Options){func(o *Options) { o.ReadOnly = false }, func(o *Options) { o.Port = -1 }, func(o *Options) { o.Port = 65536 }, func(o *Options) { o.Reader = nil }, func(o *Options) { o.Output = nil }, func(o *Options) { o.Input = nil }} {
+		opts := valid
+		change(&opts)
+		if err := Run(ctx, opts); err == nil {
+			t.Fatal("invalid options accepted")
+		}
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	valid.Port = listener.Addr().(*net.TCPAddr).Port
+	if err = Run(ctx, valid); err == nil {
+		t.Fatal("occupied port silently accepted")
+	}
+	if output.Len() != 0 {
+		t.Fatal("pairing information printed for failed start")
 	}
 }

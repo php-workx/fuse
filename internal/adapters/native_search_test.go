@@ -350,6 +350,15 @@ func TestNativeSearchRejectsMissingIdentityAndInvalidTargets(t *testing.T) {
 	}
 }
 
+// Windows DirEntry.Info can return data cached during enumeration, even when
+// the path has since disappeared. Model that contract on every test host.
+type cachedSearchEntry struct {
+	os.DirEntry
+	metadata os.FileInfo
+}
+
+func (e cachedSearchEntry) Info() (os.FileInfo, error) { return e.metadata, nil }
+
 func TestNativeSearchInventoryRejectsChangedAndMissingEntries(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "dir")
@@ -362,6 +371,10 @@ func TestNativeSearchInventoryRejectsChangedAndMissingEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cached, err := entries[0].Info()
+	if err != nil {
+		t.Fatal(err)
+	}
 	inv := searchInventory{cwd: root}
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -371,7 +384,7 @@ func TestNativeSearchInventoryRejectsChangedAndMissingEntries(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "fixture")); err != nil {
 		t.Fatal(err)
 	}
-	if err := inv.visit(context.Background(), searchDirectoryEntry{path: dir, info: info}, entries[0]); err == nil {
+	if err := inv.visit(context.Background(), searchDirectoryEntry{path: dir, info: info}, cachedSearchEntry{DirEntry: entries[0], metadata: cached}); err == nil {
 		t.Fatal("removed candidate accepted")
 	}
 	if err := os.Rename(dir, dir+"-old"); err != nil {

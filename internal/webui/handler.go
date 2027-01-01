@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"path"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,9 +17,13 @@ import (
 )
 
 const (
-	apiPrefix      = "/api/v1/"
-	maxResponse    = 1 << 20
-	maxRequestBody = 1024
+	apiPrefix         = "/api/v1/"
+	maxResponse       = 1 << 20
+	maxRequestBody    = 1024
+	indexAsset        = "index.html"
+	cacheHeader       = "Cache-Control"
+	contentTypeHeader = "Content-Type"
+	notFoundMessage   = "Not found"
 )
 
 type Handler struct {
@@ -41,13 +44,12 @@ type staticAsset struct {
 // NewHandler accepts an exact address resolved from the loopback listener.
 // The handler is read-only throughout Stage A.
 func NewHandler(host string, reader *monitor.Reader) (*Handler, error) {
-	ip, port, err := net.SplitHostPort(host)
-	n, parseErr := strconv.Atoi(port)
-	if err != nil || parseErr != nil || ip != "127.0.0.1" || n < 1 || n > 65535 || host != net.JoinHostPort(ip, strconv.Itoa(n)) || reader == nil {
+	origin, err := localOrigin(host)
+	if err != nil || reader == nil {
 		return nil, errors.New("invalid local console address or reader")
 	}
 	h := &Handler{
-		host: host, origin: "http://" + host, auth: newAuth(time.Now), reader: reader,
+		host: host, origin: origin, auth: newAuth(time.Now), reader: reader,
 		files: map[string]staticAsset{}, concurrent: make(chan struct{}, 16),
 	}
 	assets := Assets()
@@ -66,7 +68,7 @@ func NewHandler(host string, reader *monitor.Reader) (*Handler, error) {
 		if err != nil {
 			return err
 		}
-		if name == "index.html" {
+		if name == indexAsset {
 			h.index = data
 		} else {
 			h.files[name] = staticAsset{data: data, contentType: contentType, immutable: immutable}
@@ -142,7 +144,7 @@ func securityHeaders(header http.Header, nonce string) {
 	header.Set("Referrer-Policy", "no-referrer")
 	header.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 	header.Set("Cross-Origin-Resource-Policy", "same-origin")
-	header.Set("Cache-Control", "no-store")
+	header.Set(cacheHeader, "no-store")
 }
 
 func (h *Handler) serveStatic(w http.ResponseWriter, r *http.Request) {
@@ -151,29 +153,29 @@ func (h *Handler) serveStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.RawQuery != "" {
-		webError(w, 404, "not_found", "Not found")
+		webError(w, 404, "not_found", notFoundMessage)
 		return
 	}
 	name := strings.TrimPrefix(r.URL.Path, "/")
-	if name == "" || name == "index.html" {
+	if name == "" || name == indexAsset {
 		h.serveIndex(w)
 		return
 	}
 	asset, ok := h.files[name]
 	if !ok {
-		webError(w, 404, "not_found", "Not found")
+		webError(w, 404, "not_found", notFoundMessage)
 		return
 	}
-	w.Header().Set("Content-Type", asset.contentType)
+	w.Header().Set(contentTypeHeader, asset.contentType)
 	if asset.immutable {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		w.Header().Set(cacheHeader, "public, max-age=31536000, immutable")
 	}
 	_, _ = io.Copy(w, bytes.NewReader(asset.data))
 }
 
 func assetType(name string) (string, bool) {
 	switch {
-	case name == "index.html":
+	case name == indexAsset:
 		return "text/html; charset=utf-8", false
 	case name == "THIRD_PARTY_NOTICES.md":
 		return "text/plain; charset=utf-8", false
@@ -193,7 +195,7 @@ func (h *Handler) serveIndex(w http.ResponseWriter) {
 		return
 	}
 	securityHeaders(w.Header(), nonce)
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set(contentTypeHeader, "text/html; charset=utf-8")
 	// The template is fixed embedded HTML; the only substitution is a random nonce.
 	html := strings.Replace(string(h.index), "</head>", `<meta name="fuse-csp-nonce" content="`+nonce+`"></head>`, 1)
 	_, _ = io.WriteString(w, html)
@@ -220,8 +222,8 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 		status = http.StatusServiceUnavailable
 		data = []byte(`{"code":"unavailable","message":"Response unavailable","request_id":""}`)
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set(contentTypeHeader, "application/json; charset=utf-8")
+	w.Header().Set(cacheHeader, "no-store")
 	w.WriteHeader(status)
 	_, _ = w.Write(data)
 }

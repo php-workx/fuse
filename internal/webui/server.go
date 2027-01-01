@@ -9,8 +9,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"os/exec"
-	"runtime"
 	"sync"
 	"time"
 
@@ -50,7 +48,7 @@ func Run(ctx context.Context, opts Options) error {
 		MaxHeaderBytes: 8192,
 		BaseContext:    func(net.Listener) context.Context { return ctx }, ErrorLog: log.New(io.Discard, "", 0),
 	}
-	url := "http://" + listener.Addr().String()
+	url := handler.origin
 	if _, err = fmt.Fprintln(opts.Output, "Fuse console: "+url); err != nil {
 		return err
 	}
@@ -120,27 +118,6 @@ func shutDownServer(server *http.Server, h *Handler) error {
 		_ = server.Close()
 		return err
 	}
-	return nil
-}
-
-// The URL is internally constructed from the literal loopback listener. No shell
-// interpolation, user-selected executable, token, or remote URL is passed.
-func launchLocalBrowser(url string) error {
-	var command *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		command = exec.Command("open", url)
-	case "linux":
-		command = exec.Command("xdg-open", url)
-	case "windows":
-		command = exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", url)
-	default:
-		return errors.New("browser launcher unsupported")
-	}
-	if err := command.Start(); err != nil {
-		return err
-	}
-	go func() { _ = command.Wait() }()
 	return nil
 }
 

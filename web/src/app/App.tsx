@@ -81,17 +81,7 @@ export function App() {
                     <Title order={1}>{section.title}</Title>
                     <Text c="dimmed" mt="xs">{section.description}</Text>
                   </div>
-                  {session.phase !== 'paired' ? <>
-                    <Alert variant="light" color="gray" title="Local service not connected" radius="md">
-                      Data is unavailable. No decisions, approvals, or integration status are inferred while disconnected.
-                    </Alert><Pairing />
-                  </> : section.path === '/' && session.status ? <Paper withBorder p="lg"><Stack gap="sm">
-                    <Title order={2}>Local status</Title>
-                    <Text>Mode: <strong>{session.status.mode}</strong></Text><Text>Profile: <strong>{session.status.profile}</strong></Text>
-                    <Text>Policy: <strong>{session.status.policy}</strong></Text><Text>Database: <strong>{session.status.database}</strong></Text>
-                    <Text size="sm" c="dimmed">Configured posture, not live harness certification. Additional live views will be connected in the next implementation steps.</Text>
-                    <Button variant="default" onClick={() => void session.refresh()}>Refresh status</Button>
-                  </Stack></Paper> : <Alert variant="light" color="gray" title="Read-only connection">The local service is connected. This detailed view is not yet available in the current preview.</Alert>}
+                  <SectionBody path={section.path} />
                 </Stack>
               }
             />
@@ -101,4 +91,26 @@ export function App() {
       </AppShell.Main>
     </AppShell>
   );
+}
+
+function SectionBody({ path }: Readonly<{ path: string }>) {
+  const session = useSession();
+  if (session.phase !== 'paired') {
+    return <>
+      <Alert variant="light" color="gray" title="Local service not connected" radius="md">
+        Data is unavailable. No decisions, approvals, or integration status are inferred while disconnected.
+      </Alert>
+      <Pairing />
+    </>;
+  }
+  if (path === '/' && session.status) {
+    return <Paper withBorder p="lg"><Stack gap="sm">
+      <Title order={2}>Local status</Title>
+      <Text>Mode: <strong>{session.status.mode}</strong></Text><Text>Profile: <strong>{session.status.profile}</strong></Text>
+      <Text>Policy: <strong>{session.status.policy}</strong></Text><Text>Database: <strong>{session.status.database}</strong></Text>
+      <Text size="sm" c="dimmed">Configured posture, not live harness certification. Additional live views will be connected in the next implementation steps.</Text>
+      <Button variant="default" onClick={() => void session.refresh()}>Refresh status</Button>
+    </Stack></Paper>;
+  }
+  return <Alert variant="light" color="gray" title="Read-only connection">The local service is connected. This detailed view is not yet available in the current preview.</Alert>;
 }

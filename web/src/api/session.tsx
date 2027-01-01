@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 export const SESSION_KEY = 'fuse.console.session';
@@ -46,14 +46,29 @@ function localStatus(value: unknown): LocalStatus {
   return { database: read('database'), secret: read('secret'), mode: read('mode'), profile: read('profile'), policy: read('policy') };
 }
 
+// A bearer is exactly 32 random bytes, canonically encoded as unpadded base64url.
+// Re-encoding rejects nonzero unused bits as well as arbitrary free-form text.
+function canonicalBearer(value: unknown): string | null {
+  if (typeof value !== 'string' || !tokenFormat.test(value)) return null;
+  try {
+    const bytes = atob(value.replaceAll('-', '+').replaceAll('_', '/') + '=');
+    if (bytes.length !== 32) return null;
+    const canonical = btoa(bytes).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+    return canonical === value ? canonical : null;
+  } catch { return null; }
+}
+
 function storedToken(): string | null {
-  try { const token = sessionStorage.getItem(SESSION_KEY); return token && tokenFormat.test(token) ? token : null; }
+  try { return canonicalBearer(sessionStorage.getItem(SESSION_KEY)); }
   catch { return null; }
 }
 
 function saveToken(token: string | null): void {
-  try { if (token) sessionStorage.setItem(SESSION_KEY, token); else sessionStorage.removeItem(SESSION_KEY); }
-  catch { /* Memory-only pairing remains available when storage is blocked. */ }
+  try {
+    const canonical = canonicalBearer(token);
+    if (canonical) sessionStorage.setItem(SESSION_KEY, canonical);
+    else sessionStorage.removeItem(SESSION_KEY);
+  } catch { /* Memory-only pairing remains available when storage is blocked. */ }
 }
 
 async function request(path: '/session/pair' | '/session' | '/session/logout' | '/status', token: string | null,
@@ -69,13 +84,17 @@ async function request(path: '/session/pair' | '/session' | '/session/logout' | 
     body: options?.code !== undefined ? JSON.stringify({ code: options.code }) : undefined,
     credentials: 'omit', cache: 'no-store', mode: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
   });
-  if (!response.ok) throw new RequestFailure(response.status === 401 ? 'unauthorized' : response.status === 429 ? 'rate' : 'unavailable');
+  if (!response.ok) {
+    if (response.status === 401) throw new RequestFailure('unauthorized');
+    if (response.status === 429) throw new RequestFailure('rate');
+    throw new RequestFailure('unavailable');
+  }
   return response.json() as Promise<unknown>;
 }
 
 const initial = (phase: Phase = 'unpaired', error: string | null = null): SessionState => ({ phase, view: null, status: null, error });
 
-export function SessionProvider({ children, onClear }: { children: ReactNode; onClear?: () => void }) {
+export function SessionProvider({ children, onClear }: Readonly<{ children: ReactNode; onClear?: () => void }>) {
   const [savedToken] = useState(storedToken);
   const token = useRef(savedToken);
   const leaseDeadline = useRef(0);
@@ -96,7 +115,11 @@ export function SessionProvider({ children, onClear }: { children: ReactNode; on
       const view = sessionView(await request('/session', bearer, pending.signal, { active }));
       leaseDeadline.current = Date.now() + Math.min(Date.parse(view.expires_at), Date.parse(view.idle_expires_at)) - Date.parse(view.server_time);
       const status = localStatus(await request('/status', bearer, pending.signal));
-      if (!pending.signal.aborted) { if (active) lastActivity.current = Date.now(); saveToken(bearer); setState({ phase: 'paired', view, status, error: null }); }
+      if (!pending.signal.aborted) {
+        if (active) { lastActivity.current = Date.now(); }
+        saveToken(bearer);
+        setState({ phase: 'paired', view, status, error: null });
+      }
     } catch (error) {
       if (pending.signal.aborted) return;
       if (error instanceof RequestFailure && error.kind === 'unauthorized') clear();
@@ -112,10 +135,11 @@ export function SessionProvider({ children, onClear }: { children: ReactNode; on
       const value = object(await request('/session/pair', null, pending.signal, { code: code.trim() }));
       const view = sessionView(value); verifiedView = view;
       leaseDeadline.current = Date.now() + Math.min(Date.parse(view.expires_at), Date.parse(view.idle_expires_at)) - Date.parse(view.server_time);
-      if (typeof value.token !== 'string' || !tokenFormat.test(value.token)) throw new RequestFailure('unavailable');
+      const bearer = canonicalBearer(value.token);
+      if (!bearer) throw new RequestFailure('unavailable');
       if (pending.signal.aborted) return;
-      token.current = value.token; saveToken(value.token);
-      const status = localStatus(await request('/status', value.token, pending.signal));
+      token.current = bearer; saveToken(bearer);
+      const status = localStatus(await request('/status', bearer, pending.signal));
       if (!pending.signal.aborted) { lastActivity.current = Date.now(); setState({ phase: 'paired', view, status, error: null }); }
     } catch (error) {
       if (pending.signal.aborted) return;
@@ -143,6 +167,7 @@ export function SessionProvider({ children, onClear }: { children: ReactNode; on
 
   useEffect(() => {
     if (token.current) void check(token.current, false, true);
+    else saveToken(null);
     return () => controller.current?.abort();
   }, [check]);
 
@@ -163,7 +188,8 @@ export function SessionProvider({ children, onClear }: { children: ReactNode; on
     return () => { window.removeEventListener('pointerdown', interaction); window.removeEventListener('keydown', interaction); };
   }, [state.phase, check]);
 
-  return <SessionContext.Provider value={{ ...state, pair, refresh, logout }}>{children}</SessionContext.Provider>;
+  const contextValue = useMemo(() => ({ ...state, pair, refresh, logout }), [state, pair, refresh, logout]);
+  return <SessionContext.Provider value={contextValue}>{children}</SessionContext.Provider>
 }
 
 export function useSession(): ConsoleSession {

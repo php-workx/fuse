@@ -40,7 +40,7 @@ describe('local pairing', () => {
     expect(await screen.findByText('Connected to local service')).toBeVisible();
     expect(screen.getByText('strict')).toBeVisible();
     expect(sessionStorage.getItem(SESSION_KEY)).toBe(token);
-    expect(sessionStorage.length).toBe(1);
+    expect(sessionStorage).toHaveLength(1);
     expect(localStorage.getItem(SESSION_KEY)).toBeNull();
     expect(document.body.textContent).not.toContain(code);
     fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
@@ -114,4 +114,26 @@ it('removes an unverified persisted token on disconnect, but can reconnect from 
   fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
   expect(await screen.findByText('Connected to local service')).toBeVisible();
   expect(sessionStorage.getItem(SESSION_KEY)).toBe(token);
+});
+
+it('rejects a non-canonical stored bearer and clears it before any HTTP request', async () => {
+  // B in the final character carries nonzero unused bits for a 32-byte value.
+  sessionStorage.setItem(SESSION_KEY, `${'A'.repeat(42)}B`);
+  const fetcher = vi.fn(async () => response({ code: 'unauthorized' }, 401));
+  vi.stubGlobal('fetch', fetcher);
+  renderApp();
+  expect(await screen.findByLabelText('Pairing code')).toBeVisible();
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
+});
+
+it('never saves or sends a non-canonical bearer returned by pairing', async () => {
+  const fetcher = vi.fn(async () => response({ ...session, token: `${'A'.repeat(42)}B` }));
+  vi.stubGlobal('fetch', fetcher);
+  renderApp();
+  fireEvent.change(screen.getByLabelText('Pairing code'), { target: { value: code } });
+  fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+  expect(await screen.findByText('Pairing failed. Request a fresh code in the terminal.')).toBeVisible();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
 });

@@ -94,7 +94,7 @@ func (h *Handler) pairRoute(w http.ResponseWriter, r *http.Request) {
 		webError(w, 413, "too_large", "Request too large")
 		return
 	}
-	media, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	media, params, err := mime.ParseMediaType(r.Header.Get(contentTypeHeader))
 	if err != nil || media != "application/json" || (len(params) > 0 && (len(params) != 1 || !strings.EqualFold(params["charset"], "utf-8"))) {
 		webError(w, 400, "invalid_body", "Expected JSON pairing request")
 		return
@@ -218,7 +218,7 @@ func (h *Handler) eventsRoute(w http.ResponseWriter, r *http.Request, export boo
 func (h *Handler) dynamicRoute(w http.ResponseWriter, r *http.Request, id sessionID, route string) {
 	parts := strings.Split(route, "/")
 	if len(parts) < 2 || len(parts) > 3 {
-		webError(w, 404, "not_found", "Not found")
+		webError(w, 404, "not_found", notFoundMessage)
 		return
 	}
 	reveal := len(parts) == 3 && parts[2] == "reveal"
@@ -227,7 +227,7 @@ func (h *Handler) dynamicRoute(w http.ResponseWriter, r *http.Request, id sessio
 			webError(w, 403, "read_only", "Console is read-only")
 			return
 		}
-		webError(w, 404, "not_found", "Not found")
+		webError(w, 404, "not_found", notFoundMessage)
 		return
 	}
 	method := http.MethodGet
@@ -243,7 +243,7 @@ func (h *Handler) dynamicRoute(w http.ResponseWriter, r *http.Request, id sessio
 	case "pending":
 		h.pendingDetail(w, r, id, parts[1], reveal)
 	default:
-		webError(w, 404, "not_found", "Not found")
+		webError(w, 404, "not_found", notFoundMessage)
 	}
 }
 

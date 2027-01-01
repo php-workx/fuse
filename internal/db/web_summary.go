@@ -73,13 +73,14 @@ func readTimeBuckets(ctx context.Context, tx *sql.Tx, from, until string, span t
 
 func readJudgeSummary(ctx context.Context, tx *sql.Tx, from, until string, j *ReadJudgeSummary) error {
 	// Compare against the structural decision, not a possibly judge-adjusted or human response outcome.
-	const valid = `judge_decision IN ('SAFE','CAUTION','APPROVAL','BLOCKED') AND COALESCE(judge_error,'')=''`
-	const comparableJudge = valid + ` AND structural_decision IN ('SAFE','CAUTION','APPROVAL','BLOCKED')`
 	const query = `SELECT COUNT(*),
- COALESCE(SUM(CASE WHEN ` + comparableJudge + ` THEN 1 ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN ` + comparableJudge + ` AND judge_decision=structural_decision THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN judge_decision IN ('SAFE','CAUTION','APPROVAL','BLOCKED') AND COALESCE(judge_error,'')=''
+ AND structural_decision IN ('SAFE','CAUTION','APPROVAL','BLOCKED') THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN judge_decision IN ('SAFE','CAUTION','APPROVAL','BLOCKED') AND COALESCE(judge_error,'')=''
+ AND structural_decision IN ('SAFE','CAUTION','APPROVAL','BLOCKED')
+ AND judge_decision=structural_decision THEN 1 ELSE 0 END),0),
  COALESCE(SUM(CASE WHEN COALESCE(judge_error,'')!='' THEN 1 ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN ` + valid + ` AND judge_applied=1 THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN judge_decision IN ('SAFE','CAUTION','APPROVAL','BLOCKED') AND COALESCE(judge_error,'')='' AND judge_applied=1 THEN 1 ELSE 0 END),0),
  COUNT(CASE WHEN judge_latency_ms>0 THEN 1 END),COALESCE(AVG(CASE WHEN judge_latency_ms>0 THEN judge_latency_ms END),0)
  FROM events WHERE timestamp>=? AND timestamp<? AND (COALESCE(judge_decision,'')!='' OR COALESCE(judge_error,'')!='')`
 	row := tx.QueryRowContext(ctx, query, from, until)

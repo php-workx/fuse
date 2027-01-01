@@ -114,7 +114,9 @@ func (inv *searchInventory) visit(ctx context.Context, dir searchDirectoryEntry,
 		return fmt.Errorf("native search exceeds bounded inventory")
 	}
 	path := filepath.Join(dir.path, entry.Name())
-	info, err := entry.Info()
+	// DirEntry.Info can return cached metadata on Windows. The current
+	// path must still exist and be a supported entry at observation time.
+	info, err := os.Lstat(path)
 	if err != nil {
 		return fmt.Errorf("native search target cannot be verified")
 	}

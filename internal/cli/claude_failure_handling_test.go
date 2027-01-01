@@ -8,6 +8,7 @@ import (
 func TestClaudeInstallConfiguresHostFailureBlocking(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("FUSE_HOME", filepath.Join(home, ".fuse"))
 	settings := map[string]interface{}{
 		"hooks": map[string]interface{}{
@@ -56,7 +57,10 @@ func TestClaudeInstallConfiguresHostFailureBlocking(t *testing.T) {
 }
 
 func TestClaudeDoctorWarnsOnMissingHostFailureBlocking(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("FUSE_HOME", filepath.Join(home, ".fuse"))
 	settings := mustClaudeSettings(t, defaultFuseHookEntries())
 	writeJSONForTest(t, claudeSettingsPath(), settings)
 	if got := checkClaudeSettings(); got.status != "WARN" {
@@ -70,7 +74,10 @@ func TestClaudeDoctorWarnsOnMissingHostFailureBlocking(t *testing.T) {
 }
 
 func TestClaudeDoctorWarnsOnAsyncBlockingHook(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("FUSE_HOME", filepath.Join(home, ".fuse"))
 	settings := mustClaudeSettings(t, defaultFuseHookEntries())
 	mergeFuseHook(settings)
 	entries := settings["hooks"].(map[string]interface{})["PreToolUse"].([]interface{})
