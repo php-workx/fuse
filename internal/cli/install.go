@@ -646,11 +646,14 @@ func codexHooksPathFromConfig(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "hooks.json")
 }
 
-const codexFeaturesHeader = `(?m)^[ \t]*\[features\][ \t]*(?:#[^\r\n]*)?\r?$`
+const (
+	codexFeaturesHeader  = `(?m)^[ \t]*\[features\][ \t]*(?:#[^\r\n]*)?\r?$`
+	codexFeaturesSection = "[features]\n"
+)
 
 func mergeCodexConfig(existing string) string {
 	result := strings.TrimSpace(existing)
-	result = upsertTOMLAssignment(result, codexFeaturesHeader, "[features]\n", "shell_tool = false")
+	result = upsertTOMLAssignment(result, codexFeaturesHeader, codexFeaturesSection, "shell_tool = false")
 	doc, _ := parseCodexConfig(existing)
 	if _, owned := codexFallbackOwnership(doc); !owned {
 		result += "\n\n[mcp_servers.fuse-shell]\n" + `command = "fuse"` + "\n" + `args = ["proxy", "codex-shell"]`
@@ -666,9 +669,9 @@ func mergeCodexNativeHooksConfig(existing string) string {
 	doc, _ := parseCodexConfig(existing)
 	features, _ := doc["features"].(map[string]interface{})
 	if _, canonical := features["hooks"]; canonical {
-		result = upsertTOMLAssignment(result, codexFeaturesHeader, "[features]\n", "hooks = true")
+		result = upsertTOMLAssignment(result, codexFeaturesHeader, codexFeaturesSection, "hooks = true")
 	}
-	result = upsertTOMLAssignment(result, codexFeaturesHeader, "[features]\n", "codex_hooks = true")
+	result = upsertTOMLAssignment(result, codexFeaturesHeader, codexFeaturesSection, "codex_hooks = true")
 	if !strings.HasSuffix(result, "\n") {
 		result += "\n"
 	}

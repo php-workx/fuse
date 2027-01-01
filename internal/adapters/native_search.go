@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/php-workx/fuse/internal/config"
@@ -98,7 +97,8 @@ func validSearchPath(path string) bool {
 		return false
 	}
 	volume := filepath.VolumeName(path)
-	if runtime.GOOS == "windows" && (strings.Contains(path[len(volume):], ":") || (volume == "" && strings.HasPrefix(filepath.ToSlash(path), "/"))) {
+	if strings.Contains(path[len(volume):], ":") || strings.HasPrefix(path, "\\") ||
+		(!filepath.IsAbs(path) && strings.HasPrefix(filepath.ToSlash(path), "/")) {
 		return false
 	}
 	// Reject drive-relative, device and network paths; a fully qualified local

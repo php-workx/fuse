@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/php-workx/fuse/internal/config"
 	"github.com/php-workx/fuse/internal/core"
 	"github.com/php-workx/fuse/internal/db"
 	"github.com/php-workx/fuse/internal/runtimepolicy"
@@ -270,11 +271,11 @@ func TestNativeSearchModesAndMalformedPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	withFuseHome(t)
-	if got := RunHook(strings.NewReader(string(payload)), io.Discard); got != 0 {
+	if RunHook(strings.NewReader(string(payload)), io.Discard) != 0 {
 		t.Fatal("disabled search not passed through")
 	}
 	enableDryRunForTest(t)
-	if got := RunHook(strings.NewReader(string(payload)), io.Discard); got != 0 {
+	if RunHook(strings.NewReader(string(payload)), io.Discard) != 0 {
 		t.Fatal("dry-run classified search not passed through")
 	}
 	if RunHook(strings.NewReader(`{"tool_name":"Glob","tool_input":{"path":null,"pattern":"*"}}`), io.Discard) != 2 {
@@ -293,7 +294,7 @@ func TestNativeSearchDocumentedGrepOptions(t *testing.T) {
 	for _, tc := range []struct {
 		key   string
 		value any
-	}{{"glob", "{foo,../bar}"}, {"-A", 1.5}, {"-A", "2"}, {"-i", "true"}, {"output_mode", "unknown"}, {"path", "~/fixture.txt"}, {"path", "$HOME/fixture.txt"}, {"pattern", "--fixture"}} {
+	}{{"glob", "{foo,../bar}"}, {"-A", 1.5}, {"-A", "2"}, {"-i", "true"}, {"output_mode", "unknown"}, {"path", "~/fixture.txt"}, {"path", "$HOME/fixture.txt"}, {"path", "fixture.txt:stream"}, {"path", "\\fixture.txt"}, {"pattern", "--fixture"}} {
 		altered := make(map[string]any, len(input))
 		for k, v := range input {
 			altered[k] = v
@@ -384,5 +385,43 @@ func TestNativeSearchInventoryRejectsChangedAndMissingEntries(t *testing.T) {
 	}
 	if err := inv.scan(context.Background(), searchDirectoryEntry{path: dir, info: info}); err == nil {
 		t.Fatal("replacement directory accepted")
+	}
+}
+
+func TestNativeSearchApprovalRejectsChangedModeOrRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("interactive hook approval unavailable on Windows")
+	}
+	for _, kind := range []string{"mode", "root"} {
+		t.Run(kind, func(t *testing.T) {
+			database, mgr := c1Runtime(t)
+			old := hookTimeout
+			hookTimeout = 5 * time.Second
+			t.Cleanup(func() { hookTimeout = old })
+			root := filepath.Join(t.TempDir(), "scope")
+			searchFile(t, filepath.Join(root, "fixture"))
+			req := nativeSearchRequest(t, "Glob", root, map[string]any{"pattern": "*"})
+			payload, err := json.Marshal(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := make(chan int, 1)
+			go func() { out <- RunHook(strings.NewReader(string(payload)), io.Discard) }()
+			pending := c1Pending(t, database, 2*time.Second)
+			if kind == "mode" {
+				if err := os.Remove(config.EnabledMarkerPath()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Rename(root, root+"-old"); err != nil {
+					t.Fatal(err)
+				}
+				searchFile(t, filepath.Join(root, "fixture"))
+			}
+			c1Grant(t, mgr, pending, "once")
+			if <-out == 0 {
+				t.Fatal("changed search context authorized")
+			}
+		})
 	}
 }
