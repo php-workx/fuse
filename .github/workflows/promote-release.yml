@@ -1,0 +1,141 @@
+name: Promote verified release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Stable version from the preparation run
+        required: true
+        type: string
+      source_sha:
+        description: Exact reviewed main commit from preparation
+        required: true
+        type: string
+      prepared_run_id:
+        description: Successful release preparation run ID
+        required: true
+        type: string
+      tap_only:
+        description: Recover Homebrew publication for an existing verified release (no release writes)
+        required: true
+        type: boolean
+        default: false
+      manifest_sha:
+        description: SHA-256 manifest digest from the preparation summary
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promote-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish previously verified bytes
+    if: ${{ !inputs.tap_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+      checks: read
+      statuses: read
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      PREPARED_RUN_ID: ${{ inputs.prepared_run_id }}
+      MANIFEST_SHA: ${{ inputs.manifest_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify exact preparation run, CI and downloaded bytes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash scripts/verify-prepared-release.sh
+          existing_tag=$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG")
+          test -z "$existing_tag"
+
+      - name: Verify Homebrew publishing prerequisite
+        env:
+          GH_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || (echo 'TAP_GITHUB_TOKEN is required' >&2; exit 1)
+          gh api repos/php-workx/homebrew-tap --jq '.permissions.push' | grep -Fx true
+
+      - name: Attach verified bytes to a draft, verify again, then publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/publish-release.sh
+
+  update-homebrew-formula:
+    name: Update Homebrew Formula
+    needs: publish
+    if: ${{ !cancelled() && ((inputs.tap_only && needs.publish.result == 'skipped') || (!inputs.tap_only && needs.publish.result == 'success')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      statuses: read
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      PREPARED_RUN_ID: ${{ inputs.prepared_run_id }}
+      MANIFEST_SHA: ${{ inputs.manifest_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check release and generate formula
+        id: formula
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          bash scripts/verify-prepared-release.sh
+          bash scripts/verify-published-release.sh "$RUNNER_TEMP/fuse-release"
+          bash scripts/generate-homebrew-formula.sh "$RELEASE_TAG" \
+            "$RUNNER_TEMP/fuse-release/checksums.txt" >"$RUNNER_TEMP/fuse.rb"
+          echo 'publish=true' >>"$GITHUB_OUTPUT"
+
+      - name: Push formula to shared tap
+        if: steps.formula.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || (echo 'TAP_GITHUB_TOKEN is required' >&2; exit 1)
+          gh auth setup-git --hostname github.com
+          git clone https://github.com/php-workx/homebrew-tap.git "$RUNNER_TEMP/fuse-homebrew-tap"
+          cd "$RUNNER_TEMP/fuse-homebrew-tap"
+          mkdir -p Formula
+          if [[ -f Formula/fuse.rb ]]; then
+            current=$(sed -nE 's/^  version "([^"[:space:]]+)"$/\1/p' Formula/fuse.rb)
+            publish=$(bash "$GITHUB_WORKSPACE/scripts/can-publish-homebrew.sh" "$RELEASE_TAG" "v$current")
+            if [[ "$publish" != true ]]; then
+              echo 'Skipping publication because the tap already has a newer formula'
+              exit 0
+            fi
+          fi
+          cp "$RUNNER_TEMP/fuse.rb" Formula/fuse.rb
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git add Formula/fuse.rb
+          if git diff --cached --quiet -- Formula/fuse.rb; then
+            echo 'Formula is already current'
+            exit 0
+          fi
+          git commit -m "fuse ${RELEASE_TAG#v}"
+          git push
