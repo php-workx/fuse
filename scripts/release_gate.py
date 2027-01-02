@@ -60,8 +60,14 @@ def check_ci(run, jobs, checks, statuses, repo, sha, web):
     if not sonar or any(check.get("conclusion") != "success" for check in sonar):
         raise ValueError("missing or non-successful SonarQube result")
     combined = {entry.get("context"): entry.get("state") for entry in statuses}
-    if combined.get("codecov/project") != "success" or any(state != "success" for state in combined.values()):
-        raise ValueError("missing or non-successful commit status")
+    coverage_checks = [check for check in checks if check.get("app", {}).get("slug") == "codecov"
+                       and check.get("name") in {"codecov/project", "codecov/patch"}]
+    project_reported = combined.get("codecov/project") == "success" or any(
+        check.get("name") == "codecov/project" and check.get("conclusion") == "success"
+        for check in coverage_checks)
+    if (not project_reported or any(state != "success" for state in combined.values())
+            or any(check.get("conclusion") != "success" for check in coverage_checks)):
+        raise ValueError("missing or non-successful coverage or commit status")
 
 
 def check_codeql(run, jobs, repo, sha):

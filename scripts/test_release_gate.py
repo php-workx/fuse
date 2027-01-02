@@ -65,6 +65,25 @@ class ReleaseGate(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.assert_ci()
 
+    def test_codecov_checks_api_and_legacy_statuses(self):
+        project = {"name": "codecov/project", "app": {"slug": "codecov"}, "conclusion": "success"}
+        patch = dict(project, name="codecov/patch")
+        self.statuses = []
+        self.checks.extend([project, patch])
+        self.assert_ci()
+        for check in (project, patch):
+            check["conclusion"] = "failure"
+            with self.assertRaises(ValueError):
+                self.assert_ci()
+            check["conclusion"] = "success"
+        self.statuses = [{"context": "codecov/project", "state": "failure"}]
+        with self.assertRaises(ValueError):
+            self.assert_ci()
+        self.statuses = []
+        project["app"] = {"slug": "unrelated"}
+        with self.assertRaises(ValueError):
+            self.assert_ci()
+
     def test_codeql_dynamic_workflow_is_required(self):
         from release_gate import check_codeql
         codeql=run("dynamic/github-code-scanning/codeql","dynamic")

@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from release_assets import stage, verify
+from release_assets import expected_names, stage, verify
 
 TAG = "v0.2.0"
 SHA = "1" * 40
@@ -85,6 +85,18 @@ class ReleaseAssets(unittest.TestCase):
         (self.ready / "checksums.txt").write_text("changed")
         with self.assertRaises(ValueError):
             verify(self.ready, TAG, manifest)
+
+    def test_strict_ascii_tag_and_checksum_separator(self):
+        self.assertEqual(len(expected_names("v12.34.56")), 12)
+        for tag in ("v1٢.3.4", "v1.0٣.4", "v1.2.3٤", "v01.2.3"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                expected_names(tag)
+        manifest = self.dist / "checksums.txt"
+        original = manifest.read_text()
+        for separator in (" ", "   ", "\t"):
+            with self.subTest(separator=separator), self.assertRaises(ValueError):
+                manifest.write_text(original.replace("  ", separator))
+                stage(self.dist, self.ready, TAG, SHA)
 
     def test_extra_staged_asset(self):
         manifest = stage(self.dist, self.ready, TAG, SHA)

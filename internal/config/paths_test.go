@@ -67,3 +67,50 @@ func TestDryRunMarkerPath(t *testing.T) {
 		t.Errorf("DryRunMarkerPath() = %q, want %q", got, want)
 	}
 }
+
+func TestReleaseDirectoryLayout(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("FUSE_HOME", "")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	root := filepath.Join(home, ".fuse")
+	if got := BaseDir(); got != root {
+		t.Fatalf("default BaseDir() = %q, want %q", got, root)
+	}
+	root = filepath.Join(home, "isolated-install")
+	t.Setenv("FUSE_HOME", root)
+	if err := EnsureDirectories(); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{ConfigDir(), StateDir(), CacheDir()} {
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() {
+			t.Fatalf("expected directory %q: %v", dir, err)
+		}
+	}
+	for _, entry := range []struct{ got, want string }{
+		{ConfigPath(), filepath.Join(root, "config", "config.yaml")},
+		{PolicyPath(), filepath.Join(root, "config", "policy.yaml")},
+		{DBPath(), filepath.Join(root, "state", "fuse.db")},
+		{SecretPath(), filepath.Join(root, "state", "secret.key")},
+		{CacheDir(), filepath.Join(root, "cache")},
+	} {
+		if entry.got != entry.want {
+			t.Errorf("path = %q, want %q", entry.got, entry.want)
+		}
+	}
+	if !IsDisabled() {
+		t.Fatal("new installation must start disabled")
+	}
+	if err := EnsureDirectories(); err != nil {
+		t.Fatalf("repeated setup: %v", err)
+	}
+	blocked := filepath.Join(home, "not-a-directory")
+	if err := os.WriteFile(blocked, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FUSE_HOME", blocked)
+	if err := EnsureDirectories(); err == nil {
+		t.Fatal("setup accepted a file as install directory")
+	}
+}

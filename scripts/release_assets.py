@@ -8,6 +8,8 @@ import re
 import shutil
 import sys
 
+MANIFEST_NAME = "checksums.txt"
+
 
 def digest(path):
     if path.is_symlink() or not path.is_file():
@@ -17,7 +19,7 @@ def digest(path):
 
 
 def expected_names(tag):
-    if not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", tag):
+    if not re.fullmatch(r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", tag, re.ASCII):
         raise ValueError("expected a stable vMAJOR.MINOR.PATCH tag")
     version = tag[1:]
     names = {
@@ -34,13 +36,13 @@ def expected_names(tag):
 
 
 def check_manifest(directory, tag):
-    manifest = directory / "checksums.txt"
+    manifest = directory / MANIFEST_NAME
     manifest_digest = digest(manifest)
     if manifest.stat().st_size > 8192:
         raise ValueError("manifest is too large")
     entries = {}
     for line in manifest.read_text(encoding="utf-8").splitlines():
-        match = re.fullmatch(r"([0-9a-f]{64})  ([a-z0-9._-]+)", line)
+        match = re.fullmatch(r"([0-9a-f]{64}) {2}([a-z0-9._-]+)", line)
         if not match:
             raise ValueError("invalid checksum entry")
         checksum, name = match.groups()
@@ -60,7 +62,7 @@ def verify(directory, tag, manifest_digest):
         raise ValueError("invalid expected manifest digest")
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError("invalid asset directory")
-    if {entry.name for entry in directory.iterdir()} != expected_names(tag) | {"checksums.txt"}:
+    if {entry.name for entry in directory.iterdir()} != expected_names(tag) | {MANIFEST_NAME}:
         raise ValueError("staged directory does not match the manifest asset set")
     if check_manifest(directory, tag) != manifest_digest:
         raise ValueError("manifest digest changed")
@@ -88,7 +90,7 @@ def stage(dist, destination, tag, commit):
     manifest = check_manifest(dist, tag)
     destination.mkdir()
     try:
-        for name in sorted(names | {"checksums.txt"}):
+        for name in sorted(names | {MANIFEST_NAME}):
             shutil.copyfile(dist / name, destination / name)
         verify(destination, tag, manifest)
     except BaseException:
