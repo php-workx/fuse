@@ -94,9 +94,10 @@ class ReleaseAssets(unittest.TestCase):
         manifest = self.dist / "checksums.txt"
         original = manifest.read_text()
         for separator in (" ", "   ", "\t"):
-            with self.subTest(separator=separator), self.assertRaises(ValueError):
+            with self.subTest(separator=separator):
                 manifest.write_text(original.replace("  ", separator))
-                stage(self.dist, self.ready, TAG, SHA)
+                with self.assertRaises(ValueError):
+                    stage(self.dist, self.ready, TAG, SHA)
 
     def test_extra_staged_asset(self):
         manifest = stage(self.dist, self.ready, TAG, SHA)

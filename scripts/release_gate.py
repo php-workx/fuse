@@ -6,6 +6,8 @@ import re
 import subprocess
 import sys
 
+CODECOV_PROJECT = "codecov/project"
+
 
 def check_run(run, repo, sha, path, events):
     checks = {
@@ -61,9 +63,9 @@ def check_ci(run, jobs, checks, statuses, repo, sha, web):
         raise ValueError("missing or non-successful SonarQube result")
     combined = {entry.get("context"): entry.get("state") for entry in statuses}
     coverage_checks = [check for check in checks if check.get("app", {}).get("slug") == "codecov"
-                       and check.get("name") in {"codecov/project", "codecov/patch"}]
-    project_reported = combined.get("codecov/project") == "success" or any(
-        check.get("name") == "codecov/project" and check.get("conclusion") == "success"
+                       and check.get("name") in {CODECOV_PROJECT, "codecov/patch"}]
+    project_reported = combined.get(CODECOV_PROJECT) == "success" or any(
+        check.get("name") == CODECOV_PROJECT and check.get("conclusion") == "success"
         for check in coverage_checks)
     if (not project_reported or any(state != "success" for state in combined.values())
             or any(check.get("conclusion") != "success" for check in coverage_checks)):
