@@ -57,6 +57,12 @@ jobs:
       - name: Run quality gate (fmt, vet, lint, build, mod-tidy, actionlint, test, vuln)
         run: just check-local
 
+      - name: Verify release artifact and promotion contracts
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_release_assets.py
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_release_gate.py
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_publish_release.py
+
       - name: Bounded classification fuzzing
         timeout-minutes: 3
         run: |

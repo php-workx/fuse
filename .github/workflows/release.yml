@@ -1,105 +1,163 @@
-name: Release
+name: Prepare release candidate
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Stable version (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
+      source_sha:
+        description: Exact reviewed main commit
+        required: true
+        type: string
+      ci_run_id:
+        description: Successful CI run ID for that commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    name: GoReleaser
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  prepare:
+    name: Prepare candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
-      contents: write
+      contents: read
+      actions: read
+      checks: read
+      statuses: read
+    outputs:
+      manifest_sha: ${{ steps.stage.outputs.manifest_sha }}
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      CI_RUN_ID: ${{ inputs.ci_run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - name: Require exact reviewed main commit and green CI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" == "$SOURCE_SHA" ]]
+          [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]]
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test -z "$(git status --porcelain)"
+          existing_tag=$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG")
+          test -z "$existing_tag"
+          python3 scripts/release_gate.py ci "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID"
+          # Local tag only. Preparation has no contents:write permission.
+          git tag "$RELEASE_TAG" "$SOURCE_SHA"
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          # Keep Go 1.25.8 module compatibility; build with a supported compiler.
-          go-version: '1.26.x'
-          check-latest: true
+          go-version: '1.26.12'
+          check-latest: false
           cache: true
 
-      - name: Show compiler version
-        run: go version
+      - name: Verify release tooling
+        run: |
+          go version
+          test "$(go env GOVERSION)" = go1.26.12
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_release_assets.py
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_release_gate.py
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_publish_release.py
 
-      - name: Run GoReleaser
+      - name: Build final-version packages once, without publication
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: "v2.20.7"
-          args: release --clean
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          args: release --clean --skip=publish
 
-  update-homebrew-formula:
-    name: Update Homebrew Formula
-    needs: release
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
+      - name: Stage and bind exact candidate assets
+        id: stage
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir candidate
+          manifest=$(python3 scripts/release_assets.py stage dist candidate/assets "$RELEASE_TAG" "$SOURCE_SHA")
+          echo "manifest_sha=$manifest" >> "$GITHUB_OUTPUT"
+          jq -n --arg tag "$RELEASE_TAG" --arg sha "$SOURCE_SHA" --arg manifest "$manifest" \
+            --arg ci_run "$CI_RUN_ID" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            '{tag:$tag,source_sha:$sha,manifest_sha:$manifest,ci_run_id:$ci_run,run_id:$run,attempt:$attempt}' \
+            > candidate/evidence.json
+          cat candidate/evidence.json >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fuse-release-${{ github.run_attempt }}
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  native:
+    name: Native package (${{ matrix.platform }}-${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: linux, arch: amd64, runner: ubuntu-24.04}
+          - {platform: linux, arch: arm64, runner: ubuntu-24.04-arm}
+          - {platform: darwin, arch: amd64, runner: macos-15-intel}
+          - {platform: darwin, arch: arm64, runner: macos-15}
+          - {platform: windows, arch: amd64, runner: windows-2025}
+          - {platform: windows, arch: arm64, runner: windows-11-arm}
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      MANIFEST_SHA: ${{ needs.prepare.outputs.manifest_sha }}
+      PACKAGE_OS: ${{ matrix.platform }}
+      PACKAGE_ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Check release and generate formula
-        id: formula
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          stable=$(gh release view "$RELEASE_TAG" --repo php-workx/fuse \
-            --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease) | not')
-          if [[ "$stable" != true ]]; then
-            echo "Skipping Homebrew publication for a non-stable release"
-            exit 0
-          fi
-          latest=$(gh release view --repo php-workx/fuse --json tagName --jq .tagName)
-          publish=$(bash scripts/can-publish-homebrew.sh "$RELEASE_TAG" "$latest")
-          if [[ "$publish" != true ]]; then
-            echo 'Skipping publication because a newer stable release exists'
-            exit 0
-          fi
-          gh release download "$RELEASE_TAG" --repo php-workx/fuse \
-            --pattern checksums.txt --dir "$RUNNER_TEMP/fuse-release"
-          bash scripts/generate-homebrew-formula.sh "$RELEASE_TAG" \
-            "$RUNNER_TEMP/fuse-release/checksums.txt" >"$RUNNER_TEMP/fuse.rb"
-          echo 'publish=true' >>"$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: fuse-release-${{ github.run_attempt }}
+          path: candidate/
+          digest-mismatch: error
 
-      - name: Push formula to shared tap
-        if: steps.formula.outputs.publish == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.ref_name }}
+      - name: Install Linux package extraction tools
+        if: matrix.platform == 'linux'
         run: |
-          set -euo pipefail
-          test -n "$GH_TOKEN" || (echo 'TAP_GITHUB_TOKEN is required' >&2; exit 1)
-          gh auth setup-git --hostname github.com
-          git clone https://github.com/php-workx/homebrew-tap.git "$RUNNER_TEMP/fuse-homebrew-tap"
-          cd "$RUNNER_TEMP/fuse-homebrew-tap"
-          mkdir -p Formula
-          if [[ -f Formula/fuse.rb ]]; then
-            current=$(sed -nE 's/^  version "([^"[:space:]]+)"$/\1/p' Formula/fuse.rb)
-            publish=$(bash "$GITHUB_WORKSPACE/scripts/can-publish-homebrew.sh" "$RELEASE_TAG" "v$current")
-            if [[ "$publish" != true ]]; then
-              echo 'Skipping publication because the tap already has a newer formula'
-              exit 0
-            fi
-          fi
-          cp "$RUNNER_TEMP/fuse.rb" Formula/fuse.rb
-          git config user.name 'github-actions[bot]'
-          git config user.email 'github-actions[bot]@users.noreply.github.com'
-          git add Formula/fuse.rb
-          if git diff --cached --quiet -- Formula/fuse.rb; then
-            echo 'Formula is already current'
-            exit 0
-          fi
-          git commit -m "fuse ${RELEASE_TAG#v}"
-          git push
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm2cpio cpio
+
+      - name: Verify and exercise exact native package bytes (Linux/macOS)
+        if: matrix.platform != 'windows'
+        run: |
+          python3 scripts/release_assets.py verify candidate/assets "$RELEASE_TAG" "$MANIFEST_SHA"
+          python3 scripts/native-release-smoke.py candidate/assets "$RELEASE_TAG" "$SOURCE_SHA" "$PACKAGE_OS" "$PACKAGE_ARCH"
+
+      - name: Verify and exercise exact native package bytes (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          python scripts/release_assets.py verify candidate/assets $env:RELEASE_TAG $env:MANIFEST_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/native-release-smoke.py candidate/assets $env:RELEASE_TAG $env:SOURCE_SHA $env:PACKAGE_OS $env:PACKAGE_ARCH
+          exit $LASTEXITCODE
+
+      - name: Installed binary and Homebrew formula smoke
+        if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+        run: |
+          bash scripts/smoke-release.sh candidate/assets
+          bash scripts/test-homebrew-formula.sh candidate/assets/checksums.txt
