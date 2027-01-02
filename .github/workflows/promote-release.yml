@@ -62,14 +62,6 @@ jobs:
           existing_tag=$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG")
           test -z "$existing_tag"
 
-      - name: Verify Homebrew publishing prerequisite
-        env:
-          GH_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          test -n "$GH_TOKEN" || (echo 'TAP_GITHUB_TOKEN is required' >&2; exit 1)
-          gh api repos/php-workx/homebrew-tap --jq '.permissions.push' | grep -Fx true
-
       - name: Attach verified bytes to a draft, verify again, then publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -94,16 +86,25 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
+      - name: Check optional tap credential
+        id: tap-credential
+        env:
+          GH_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+          TAP_ONLY: ${{ inputs.tap_only }}
+        run: bash scripts/check-tap-credential.sh
+
       - name: Check release and generate formula
+        if: steps.tap-credential.outputs.configured == 'true'
         id: formula
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          bash scripts/verify-prepared-release.sh
+          bash scripts/verify-prepared-release.sh historical
           bash scripts/verify-published-release.sh "$RUNNER_TEMP/fuse-release"
           bash scripts/generate-homebrew-formula.sh "$RELEASE_TAG" \
             "$RUNNER_TEMP/fuse-release/checksums.txt" >"$RUNNER_TEMP/fuse.rb"
@@ -117,6 +118,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$GH_TOKEN" || (echo 'TAP_GITHUB_TOKEN is required' >&2; exit 1)
+          gh api repos/php-workx/homebrew-tap --jq '.permissions.push' | grep -Fx true
           gh auth setup-git --hostname github.com
           git clone https://github.com/php-workx/homebrew-tap.git "$RUNNER_TEMP/fuse-homebrew-tap"
           cd "$RUNNER_TEMP/fuse-homebrew-tap"

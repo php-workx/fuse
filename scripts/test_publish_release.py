@@ -101,6 +101,54 @@ class PublishRelease(unittest.TestCase):
         calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         return result, calls
 
+    def test_missing_tap_credential_defers_only_normal_publication(self):
+        helper = Path(__file__).resolve().with_name("check-tap-credential.sh")
+        for tap_only, token, want_status, configured in (
+            ("false", "", 0, "false"), ("true", "", 1, "false"),
+            ("false", "fixture-secret", 0, "true"), ("true", "fixture-secret", 0, "true"),
+        ):
+            with self.subTest(tap_only=tap_only, configured=configured):
+                output = self.root / "step-output"
+                summary = self.root / "summary"
+                output.write_text("")
+                summary.write_text("")
+                result = subprocess.run(["bash", str(helper)], env=dict(self.env, GH_TOKEN=token,
+                    TAP_ONLY=tap_only, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary)),
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, want_status, result.stderr)
+                self.assertEqual(output.read_text(), f"configured={configured}\n")
+                self.assertNotIn("fixture-secret", result.stdout + result.stderr + summary.read_text())
+                if not token:
+                    self.assertIn("deferred" if tap_only == "false" else "required", summary.read_text())
+
+    def test_release_source_guard_allows_ancestor_only_for_recovery(self):
+        helper = Path(__file__).resolve().with_name("check-release-source.sh")
+        repo = self.root / "source"
+        repo.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args], cwd=repo, text=True).strip()
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "original")
+        original = git("rev-parse", "HEAD")
+        (repo / "web").mkdir()
+        (repo / "web/.node-version").write_text("fixture\n")
+        git("add", "web/.node-version")
+        git("commit", "-q", "-m", "web source")
+        current = git("rev-parse", "HEAD")
+        def guard(source, mode, ref="refs/heads/main"):
+            return subprocess.run(["bash", str(helper), mode], cwd=repo,
+                env=dict(self.env, SOURCE_SHA=source, GITHUB_SHA=current, GITHUB_REF=ref),
+                capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(guard(original, "exact").returncode, 0)
+        historical = guard(original, "historical")
+        self.assertEqual(historical.returncode, 0, historical.stderr)
+        self.assertEqual(historical.stdout.strip(), "cli")
+        exact = guard(current, "exact")
+        self.assertEqual(exact.returncode, 0, exact.stderr)
+        self.assertEqual(exact.stdout.strip(), "web")
+        self.assertNotEqual(guard("1" * 40, "historical").returncode, 0)
+        self.assertNotEqual(guard(current, "historical", "refs/heads/other").returncode, 0)
+
     def test_exact_bytes(self):
         result, calls = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
