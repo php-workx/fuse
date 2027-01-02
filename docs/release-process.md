@@ -21,19 +21,21 @@ and promoted in two explicit workflows, both run on the reviewed main commit.
    rerunning preparation itself requires verification of its new artifact.
 4. Run **Promote verified release** with that same tag, source SHA,
    preparation run ID and manifest SHA-256. It verifies the exact successful
-   run, artifacts, CI gates and Homebrew tap authorization again. There is no
+   run, artifacts and CI gates again. There is no
    GoReleaser or build step in promotion. It creates the exact tag, attaches
    the tested bytes to a draft, downloads and verifies them, publishes, then
-   downloads and verifies the published assets. The shared tap update follows.
+   downloads and verifies the published assets. The shared tap update follows
+   if the separate credential is configured; otherwise it is explicitly deferred.
 5. Verify the release and tap separately. If the tap job failed or was skipped
    after successful publication, dispatch **Promote verified release** with
-   `tap_only: true` and the same inputs while main is still at the prepared
-   commit and the preparation artifact is retained. Recovery verifies the
+   `tap_only: true` and the same inputs while the preparation artifact is
+   retained (14 days). Main may advance, but the original source must remain
+   an ancestor of main. Recovery verifies the
    existing stable tag, all published bytes and original preparation evidence
    without creating or changing any release asset. It refuses a non-latest release.
 
 The workflows reject stale, substituted or incomplete artifacts, mismatched
-commits, skipped jobs, existing tags and missing credentials. If main moves
+commits, skipped required jobs and existing tags. If main moves
 before promotion, prepare the new reviewed commit rather than publishing a
 different SHA. If promotion stops after tag or draft creation, leave the
 verified candidate intact, inspect the existing tag and draft, and recover
@@ -41,6 +43,7 @@ only using the same tested manifest. Never force-move a tag or overwrite
 assets with a fresh build. Do not retry a partially published release blindly.
 
 Preparation uses read-only repository permissions. Promotion requires
-repository release permission and the existing scoped shared-tap credential.
+repository release permission via the built-in Actions token. The optional
+Homebrew update requires the separate scoped shared-tap credential.
 Never print or copy credentials. The ordinary CI snapshot smoke remains a
 useful earlier check, but is not the final release artifact.

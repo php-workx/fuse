@@ -67,7 +67,8 @@ All PRs must pass `just dev` before merge. The pre-commit hook runs `just pre-co
 ## Release publishing
 
 Follow the [stable release preparation and promotion procedure](docs/release-process.md).
-Do not push a release tag to start publication. The shared tap requires a repository
+Do not push a release tag to start publication. GitHub release publication uses
+the built-in Actions token. Updating the shared tap separately requires a repository
 Actions secret named `TAP_GITHUB_TOKEN` with contents write access to
 `php-workx/homebrew-tap`. Prereleases do not change the stable formula.
 
