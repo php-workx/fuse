@@ -12,19 +12,25 @@ and promoted in two explicit workflows, both run on the reviewed main commit.
    checksum manifest, and uploads an immutable candidate artifact. Native
    Linux, macOS and Windows jobs verify that artifact and exercise the binaries
    for both architectures; Linux package extraction is not an installation
-   test on every distribution. The web release also exercises the packaged
-   browser console in Chromium, Firefox and WebKit.
+   test on every distribution. Packaged browser verification will be required
+   when the web console is introduced.
 3. Review the successful preparation run and its evidence. The run summary
    records the tag, source SHA, CI run, preparation attempt and manifest
    SHA-256. A failed, skipped or unavailable native runner blocks promotion.
+   Retrying failed jobs keeps the original preparation artifact and manifest;
+   rerunning preparation itself requires verification of its new artifact.
 4. Run **Promote verified release** with that same tag, source SHA,
    preparation run ID and manifest SHA-256. It verifies the exact successful
    run, artifacts, CI gates and Homebrew tap authorization again. There is no
    GoReleaser or build step in promotion. It creates the exact tag, attaches
    the tested bytes to a draft, downloads and verifies them, publishes, then
    downloads and verifies the published assets. The shared tap update follows.
-5. Verify the release and tap separately. A failed tap job can be retried
-   without rebuilding or modifying the tested GitHub release assets.
+5. Verify the release and tap separately. If the tap job failed or was skipped
+   after successful publication, dispatch **Promote verified release** with
+   `tap_only: true` and the same inputs while main is still at the prepared
+   commit and the preparation artifact is retained. Recovery verifies the
+   existing stable tag, all published bytes and original preparation evidence
+   without creating or changing any release asset. It refuses a non-latest release.
 
 The workflows reject stale, substituted or incomplete artifacts, mismatched
 commits, skipped jobs, existing tags and missing credentials. If main moves

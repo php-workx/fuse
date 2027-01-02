@@ -2,7 +2,7 @@
 import copy
 import unittest
 
-from release_gate import check_ci, check_preparation
+from release_gate import check_ci, check_preparation, latest_jobs
 
 SHA = "1" * 40
 REPO = "example/fuse"
@@ -19,7 +19,7 @@ def run(path, event):
 
 
 def jobs(names):
-    return [{"name": name, "conclusion": "success"} for name in names]
+    return [{"name": name, "conclusion": "success", "run_attempt": 1} for name in names]
 
 
 class ReleaseGate(unittest.TestCase):
@@ -80,10 +80,25 @@ class ReleaseGate(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_codeql(codeql,matrix[:-1],REPO,SHA)
 
+    def test_native_retry_retains_producing_attempt(self):
+        preparation = dict(run(".github/workflows/release.yml", "workflow_dispatch"), run_attempt=2)
+        matrix = jobs(("Prepare candidate", *NATIVE_JOBS))
+        matrix[-1]["conclusion"] = "failure"
+        matrix.append(dict(matrix[-1], conclusion="success", run_attempt=2))
+        self.assertEqual(check_preparation(preparation, latest_jobs(matrix, 2), REPO, SHA, False), 1)
+        with self.assertRaises(ValueError):
+            check_preparation(preparation, latest_jobs(matrix[:-1], 2), REPO, SHA, False)
+        with self.assertRaises(ValueError):
+            check_preparation(preparation, latest_jobs([*matrix, dict(matrix[0], run_attempt=2)], 2), REPO, SHA, False)
+        with self.assertRaises(ValueError):
+            latest_jobs([*matrix, matrix[-1]], 2)
+        with self.assertRaises(ValueError):
+            latest_jobs([dict(matrix[-1], run_attempt=3)], 2)
+
     def test_preparation_exact_matrix(self):
         preparation = run(".github/workflows/release.yml", "workflow_dispatch")
         matrix = jobs(("Prepare candidate", *NATIVE_JOBS))
-        check_preparation(preparation, matrix, REPO, SHA, False)
+        self.assertEqual(check_preparation(preparation, matrix, REPO, SHA, False), 1)
         with self.assertRaises(ValueError):
             check_preparation(preparation, matrix[:-1], REPO, SHA, False)
         stale = copy.deepcopy(preparation)

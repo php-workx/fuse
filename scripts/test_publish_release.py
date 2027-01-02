@@ -31,9 +31,9 @@ def argument(flag):
 
 if args[:2] == ["release", "view"]:
     if len(args) > 2 and args[2] == tag:
-        print(json.dumps({"tagName": tag, "isDraft": True}))
+        print("true" if (root / "published").exists() and mode != "draft_only" else "false")
     else:
-        print("v0.9.0" if mode == "newer" or (mode == "newer_after_draft" and (root / "draft").exists()) else "v0.1.3")
+        print("v0.9.0" if mode == "newer" or (mode == "newer_after_draft" and (root / "draft").exists()) else tag if (root / "published").exists() else "v0.1.3")
 elif args[:2] == ["api", "--method"] and "POST" in args:
     if mode == "existing_tag":
         raise SystemExit(1)
@@ -107,6 +107,37 @@ class PublishRelease(unittest.TestCase):
         verify(self.root / "published", TAG, self.manifest)
         self.assertEqual((self.root / "tag").read_text(), SHA)
         self.assertEqual(sum(call[:2] == ["release", "edit"] for call in calls), 1)
+
+    def verify_existing(self, mode="valid"):
+        source = Path(__file__).resolve().parent / "verify-published-release.sh"
+        shutil.copyfile(source, self.root / "scripts" / source.name)
+        result = subprocess.run(
+            ["bash", "scripts/verify-published-release.sh", "recovery-assets"], cwd=self.root,
+            env=dict(self.env, FAKE_RELEASE_MODE=mode), capture_output=True, text=True, timeout=15,
+        )
+        calls = [json.loads(line) for line in (self.root / "calls.jsonl").read_text().splitlines()]
+        return result, calls
+
+    def test_tap_recovery_verifies_existing_bytes_without_writes(self):
+        self.assertEqual(self.invoke()[0].returncode, 0)
+        (self.root / "calls.jsonl").unlink()
+        result, calls = self.verify_existing()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        verify(self.root / "recovery-assets", TAG, self.manifest)
+        self.assertTrue(all(call[:2] in (["release", "view"], ["release", "download"]) or
+                            call[0] == "api" and "--method" not in call for call in calls))
+
+    def test_tap_recovery_rejects_tamper_and_wrong_tag(self):
+        self.assertEqual(self.invoke()[0].returncode, 0)
+        (self.root / "published" / "fuse_linux_amd64.tar.gz").write_bytes(b"changed")
+        self.assertNotEqual(self.verify_existing()[0].returncode, 0)
+        shutil.rmtree(self.root / "recovery-assets", ignore_errors=True)
+        shutil.copytree(self.root / "draft", self.root / "published", dirs_exist_ok=True)
+        (self.root / "tag").write_text("2" * 40)
+        self.assertNotEqual(self.verify_existing()[0].returncode, 0)
+        shutil.rmtree(self.root / "recovery-assets", ignore_errors=True)
+        (self.root / "tag").write_text(SHA)
+        self.assertNotEqual(self.verify_existing("draft_only")[0].returncode, 0)
 
     def test_bad_manifest_stops_before_api_call(self):
         self.env["MANIFEST_SHA"] = "0" * 64

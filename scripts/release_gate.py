@@ -21,6 +21,20 @@ def check_run(run, repo, sha, path, events):
         raise ValueError("missing run attempt")
 
 
+def latest_jobs(jobs, run_attempt):
+    """Use the most recent execution of each job across partial retries."""
+    results = {}
+    seen = set()
+    for job in jobs:
+        name, attempt = job["name"], job.get("run_attempt")
+        if not isinstance(attempt, int) or not 1 <= attempt <= run_attempt or (name, attempt) in seen:
+            raise ValueError(f"invalid or duplicated job attempt: {name}")
+        seen.add((name, attempt))
+        if name not in results or attempt > results[name]["run_attempt"]:
+            results[name] = job
+    return list(results.values())
+
+
 def check_jobs(jobs, required):
     results = {}
     for job in jobs:
@@ -65,6 +79,10 @@ def check_preparation(run, jobs, repo, sha, web):
     if web:
         required.append("Verify embedded web console")
     check_jobs(jobs, required)
+    attempt = next(job["run_attempt"] for job in jobs if job["name"] == "Prepare candidate")
+    if any(job["run_attempt"] < attempt for job in jobs if job["name"] in required):
+        raise ValueError("native verification predates prepared artifact")
+    return attempt
 
 
 def api(path, paginate=False):
@@ -76,8 +94,8 @@ def api(path, paginate=False):
 
 def get_run(repo, run_id):
     run = api(f"repos/{repo}/actions/runs/{run_id}")
-    pages = api(f"repos/{repo}/actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs?per_page=100", paginate=True)
-    jobs = [job for page in pages for job in page["jobs"]]
+    pages = api(f"repos/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100", paginate=True)
+    jobs = latest_jobs([job for page in pages for job in page["jobs"]], run["run_attempt"])
     return run, jobs
 
 
@@ -114,8 +132,7 @@ def main():
             codeql_run, codeql_jobs = get_run(args.repository, str(latest["id"]))
             check_codeql(codeql_run, codeql_jobs, args.repository, args.sha)
         else:
-            check_preparation(run, jobs, args.repository, args.sha, args.web)
-        print(run["run_attempt"])
+            print(check_preparation(run, jobs, args.repository, args.sha, args.web))
     except (ValueError, KeyError, TypeError, subprocess.SubprocessError) as err:
         print(f"release gate failed: {err}", file=sys.stderr)
         return 1

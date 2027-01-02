@@ -66,16 +66,10 @@ All PRs must pass `just dev` before merge. The pre-commit hook runs `just pre-co
 
 ## Release publishing
 
-Pushing a stable `vMAJOR.MINOR.PATCH` tag publishes binaries and native Linux
-packages through GoReleaser. The separate Homebrew job generates `Formula/fuse.rb`
-from the published checksums and pushes it to the shared `php-workx/homebrew-tap`,
-using a repository Actions secret named `TAP_GITHUB_TOKEN` with contents write
-access to the tap. Prereleases do not change the stable formula.
-
-If tap publication fails, fix the credential or tap error and rerun only the
-failed Homebrew job; do not rebuild or overwrite the published release assets.
-A retry will not replace a newer stable release or formula. The job deliberately
-uses a normal (non-force) push; rerun it if another tap update wins that race.
+Follow the [stable release preparation and promotion procedure](docs/release-process.md).
+Do not push a release tag to start publication. The shared tap requires a repository
+Actions secret named `TAP_GITHUB_TOKEN` with contents write access to
+`php-workx/homebrew-tap`. Prereleases do not change the stable formula.
 
 ## Code of Conduct
 

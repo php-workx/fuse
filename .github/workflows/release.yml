@@ -35,6 +35,7 @@ jobs:
       statuses: read
     outputs:
       manifest_sha: ${{ steps.stage.outputs.manifest_sha }}
+      artifact_attempt: ${{ steps.stage.outputs.artifact_attempt }}
     env:
       RELEASE_TAG: ${{ inputs.release_tag }}
       SOURCE_SHA: ${{ inputs.source_sha }}
@@ -89,6 +90,7 @@ jobs:
           mkdir candidate
           manifest=$(python3 scripts/release_assets.py stage dist candidate/assets "$RELEASE_TAG" "$SOURCE_SHA")
           echo "manifest_sha=$manifest" >> "$GITHUB_OUTPUT"
+          echo "artifact_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           jq -n --arg tag "$RELEASE_TAG" --arg sha "$SOURCE_SHA" --arg manifest "$manifest" \
             --arg ci_run "$CI_RUN_ID" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
             '{tag:$tag,source_sha:$sha,manifest_sha:$manifest,ci_run_id:$ci_run,run_id:$run,attempt:$attempt}' \
@@ -131,7 +133,7 @@ jobs:
 
       - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
-          name: fuse-release-${{ github.run_attempt }}
+          name: fuse-release-${{ needs.prepare.outputs.artifact_attempt }}
           path: candidate/
           digest-mismatch: error
 

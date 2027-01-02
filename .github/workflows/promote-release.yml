@@ -15,6 +15,11 @@ on:
         description: Successful release preparation run ID
         required: true
         type: string
+      tap_only:
+        description: Recover Homebrew publication for an existing verified release (no release writes)
+        required: true
+        type: boolean
+        default: false
       manifest_sha:
         description: SHA-256 manifest digest from the preparation summary
         required: true
@@ -30,6 +35,7 @@ concurrency:
 jobs:
   publish:
     name: Publish previously verified bytes
+    if: ${{ !inputs.tap_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -52,20 +58,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" == "$SOURCE_SHA" ]]
-          [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]]
-          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          [[ "$MANIFEST_SHA" =~ ^[0-9a-f]{64}$ ]]
-          attempt=$(python3 scripts/release_gate.py preparation "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$PREPARED_RUN_ID")
-          gh run download "$PREPARED_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --name "fuse-release-$attempt" --dir candidate
-          jq -e --arg tag "$RELEASE_TAG" --arg sha "$SOURCE_SHA" --arg manifest "$MANIFEST_SHA" \
-            --arg run "$PREPARED_RUN_ID" --arg attempt "$attempt" \
-            '.tag==$tag and .source_sha==$sha and .manifest_sha==$manifest and .run_id==$run and .attempt==$attempt' \
-            candidate/evidence.json
-          ci_run=$(jq -er .ci_run_id candidate/evidence.json)
-          python3 scripts/release_gate.py ci "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$ci_run"
-          python3 scripts/release_assets.py verify candidate/assets "$RELEASE_TAG" "$MANIFEST_SHA"
+          bash scripts/verify-prepared-release.sh
           existing_tag=$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG")
           test -z "$existing_tag"
 
@@ -85,10 +78,19 @@ jobs:
   update-homebrew-formula:
     name: Update Homebrew Formula
     needs: publish
+    if: ${{ !cancelled() && ((inputs.tap_only && needs.publish.result == 'skipped') || (!inputs.tap_only && needs.publish.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
+      checks: read
+      statuses: read
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      PREPARED_RUN_ID: ${{ inputs.prepared_run_id }}
+      MANIFEST_SHA: ${{ inputs.manifest_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,20 +103,8 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          stable=$(gh release view "$RELEASE_TAG" --repo php-workx/fuse \
-            --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease) | not')
-          if [[ "$stable" != true ]]; then
-            echo "Skipping Homebrew publication for a non-stable release"
-            exit 0
-          fi
-          latest=$(gh release view --repo php-workx/fuse --json tagName --jq .tagName)
-          publish=$(bash scripts/can-publish-homebrew.sh "$RELEASE_TAG" "$latest")
-          if [[ "$publish" != true ]]; then
-            echo 'Skipping publication because a newer stable release exists'
-            exit 0
-          fi
-          gh release download "$RELEASE_TAG" --repo php-workx/fuse \
-            --pattern checksums.txt --dir "$RUNNER_TEMP/fuse-release"
+          bash scripts/verify-prepared-release.sh
+          bash scripts/verify-published-release.sh "$RUNNER_TEMP/fuse-release"
           bash scripts/generate-homebrew-formula.sh "$RELEASE_TAG" \
             "$RUNNER_TEMP/fuse-release/checksums.txt" >"$RUNNER_TEMP/fuse.rb"
           echo 'publish=true' >>"$GITHUB_OUTPUT"
